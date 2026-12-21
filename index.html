@@ -2,581 +2,116 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Leipzig Live Transit</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<style>
-  :root { --bg:#fff; --fg:#1a1a1a; --mut:#6b6b6b; --line:#e6e6e6; --acc:#0a66d8; --late:#c62828; --ok:#2e7d32; }
-  * { box-sizing:border-box; }
-  html,body { margin:0; height:100%; font:14px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; color:var(--fg); }
-  #app { display:flex; height:100%; }
-  #panel { width:390px; flex:none; display:flex; flex-direction:column; border-right:1px solid var(--line); background:var(--bg); z-index:2; }
-  #map { flex:1; }
-  header { padding:12px 14px 8px; border-bottom:1px solid var(--line); }
-  header h1 { margin:0; font-size:17px; }
-  #status { color:var(--mut); font-size:12px; margin-top:2px; }
-  #status .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:#bbb; margin-right:5px; vertical-align:middle; }
-  #status.live .dot { background:#21a136; animation:pulse 2s infinite; }
-  #status.err .dot { background:var(--late); }
-  @keyframes pulse { 50% { opacity:.35; } }
-  .chips { display:flex; flex-wrap:wrap; gap:6px; padding:8px 14px; border-bottom:1px solid var(--line); }
-  .chip { border:1px solid var(--line); background:#fafafa; border-radius:14px; padding:3px 10px 3px 6px; font-size:12px; cursor:pointer; user-select:none; display:flex; align-items:center; gap:5px; }
-  .chip i { width:10px; height:10px; border-radius:50%; display:inline-block; }
-  .chip.off { opacity:.4; text-decoration:line-through; }
-  .chip b { font-weight:600; color:var(--mut); }
-  nav { display:flex; border-bottom:1px solid var(--line); }
-  nav button { flex:1; border:0; background:none; padding:10px; font:inherit; font-weight:600; color:var(--mut); cursor:pointer; border-bottom:2px solid transparent; }
-  nav button.on { color:var(--acc); border-bottom-color:var(--acc); }
-  .tab { flex:1; overflow:auto; padding:10px 14px 20px; }
-  .tab[hidden] { display:none; }
-  h3 { font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--mut); margin:16px 0 6px; }
-  button.btn { border:1px solid var(--line); background:#fff; border-radius:8px; padding:7px 11px; font:inherit; cursor:pointer; }
-  button.btn.primary { background:var(--acc); color:#fff; border-color:var(--acc); font-weight:600; }
-  button.btn.on { background:#e8f0fd; border-color:var(--acc); }
-  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
-  .hint { color:var(--mut); font-size:12px; }
-  .badge { display:inline-block; min-width:26px; text-align:center; padding:1px 6px; border-radius:4px; font-weight:700; font-size:12px; line-height:18px; white-space:nowrap; }
-  .dep, .veh-row, .it { display:flex; gap:10px; align-items:center; padding:7px 0; border-bottom:1px solid var(--line); }
-  .dep .mid, .veh-row .mid { flex:1; min-width:0; }
-  .dep .hs { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .sub { color:var(--mut); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .when { text-align:right; white-space:nowrap; }
-  .when .big { font-weight:700; font-size:15px; }
-  .late { color:var(--late); } .ontime { color:var(--ok); }
-  .cancel .hs, .cancel .when { text-decoration:line-through; color:var(--late); }
-  .veh-row { cursor:pointer; }
-  .field { position:relative; margin-bottom:8px; }
-  .field label { font-size:12px; color:var(--mut); display:block; margin-bottom:2px; }
-  .field .inrow { display:flex; gap:6px; }
-  .field input { flex:1; min-width:0; padding:8px 10px; border:1px solid #ccc; border-radius:8px; font:inherit; }
-  .sug { position:absolute; left:0; right:0; top:100%; background:#fff; border:1px solid #ccc; border-radius:8px; box-shadow:0 6px 20px rgba(0,0,0,.12); z-index:1000; max-height:260px; overflow:auto; }
-  .sug div { padding:7px 10px; cursor:pointer; } .sug div:hover, .sug div.hl { background:#f0f5ff; }
-  .sug small { color:var(--mut); }
-  select, input[type=datetime-local] { padding:7px; border:1px solid #ccc; border-radius:8px; font:inherit; }
-  .it { display:block; cursor:pointer; border:1px solid var(--line); border-radius:10px; padding:10px; margin-bottom:8px; }
-  .it.sel { border-color:var(--acc); box-shadow:0 0 0 1px var(--acc); }
-  .it .top { display:flex; justify-content:space-between; font-weight:700; font-size:15px; }
-  .it .legs { display:flex; flex-wrap:wrap; gap:4px; align-items:center; margin:6px 0 2px; }
-  .tag { font-size:11px; font-weight:700; padding:1px 6px; border-radius:4px; background:#fff3cd; color:#7a5a00; margin-left:6px; }
-  .tag.fast { background:#e3f6e5; color:#1b5e20; }
-  .detail { margin-top:8px; border-top:1px dashed var(--line); padding-top:6px; }
-  .detail .lg { display:flex; gap:8px; padding:4px 0; }
-  .detail .t { width:44px; flex:none; font-weight:600; }
-  .err { color:var(--late); }
-  /* vehicle markers */
-  .vm { position:absolute; transform:translate(-50%,-50%); padding:0 4px; min-width:20px; height:18px; line-height:15px; text-align:center;
-        font:700 11px/15px -apple-system,sans-serif; border:1.5px solid #fff; border-radius:9px; box-shadow:0 1px 3px rgba(0,0,0,.45); white-space:nowrap; }
-  .vm.BUS { border-radius:3px; }
-  .vm.SBAHN, .vm.TRAIN, .vm.LONG { border-radius:2px; border-color:#222; }
-  .vm.stopped { opacity:.75; }
-  .vm.sched { border-style:dashed; }
-  .basemap { filter: grayscale(.85) brightness(1.05) contrast(.9); }
-  .leaflet-popup-content { margin:10px 12px; font-size:13px; }
-  @media (max-width: 760px) {
-    #app { flex-direction:column-reverse; }
-    #panel { width:auto; height:55%; border-right:0; border-top:1px solid var(--line); }
-    #map { flex:none; height:45%; }
-  }
-</style>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#F6F4FE">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Leipzig Live">
+<title>Leipzig Live</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400..600,0..1,0&icon_names=arrow_back,bookmark,close,delete,directions_bus,directions_walk,home,layers,location_on,my_location,pedal_bike,play_arrow,schedule,search,settings,star,swap_vert,train,tram,work&display=block">
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<link rel="stylesheet" href="style.css">
+<script>
+  // Pick light/dark before first paint so the page never flashes the wrong theme.
+  try {
+    const s = JSON.parse(localStorage.getItem('llt.settings') || '{}');
+    const t = s.theme && s.theme !== 'system' ? s.theme : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    document.documentElement.dataset.theme = t;
+  } catch (e) {}
+</script>
 </head>
 <body>
-<div id="app">
-  <aside id="panel">
-    <header>
-      <h1>Leipzig Live Transit</h1>
-      <div id="status"><span class="dot"></span><span id="statusText">Connecting…</span></div>
-    </header>
-    <div class="chips" id="chips"></div>
-    <nav>
-      <button data-tab="near" class="on">Near me</button>
-      <button data-tab="route">Route A → B</button>
-    </nav>
+<div id="map"></div>
 
-    <section class="tab" id="tab-near">
-      <div class="row">
-        <button class="btn primary" id="locate">📍 Use my location</button>
-        <button class="btn" id="setLoc">Set on map</button>
-      </div>
-      <div class="hint" id="locLabel" style="margin-top:6px">Share your location, or tap “Set on map” and click where you are.</div>
-      <h3>Departures near you</h3>
-      <div id="depStops" class="hint"></div>
-      <div id="deps"><div class="hint">Waiting for your location…</div></div>
-      <h3>Vehicles closest to you (live)</h3>
-      <div id="nearVeh"><div class="hint">Waiting for your location…</div></div>
+<button class="fab tl" id="btnSettings" aria-label="Settings"><span class="ms">settings</span></button>
+<div id="live" class="livepill"><i></i><span id="liveText">Connecting…</span></div>
+<button class="fab tr" id="btnPlaces" aria-label="Saved places"><span class="ms">bookmark</span></button>
+<button class="fab side" id="btnTilt" aria-label="Switch between 2D and 3D view">2D</button>
+<button class="fab side" id="btnLocate" aria-label="Show my location"><span class="ms">my_location</span></button>
+
+<section id="sheet" aria-label="Journey panel">
+  <div id="sheetTop">
+    <div class="grab" id="grab" aria-hidden="true"></div>
+    <div class="card search">
+      <button class="row" id="goSomewhere"><span class="ms">search</span><span>Get me somewhere</span></button>
+      <hr>
+      <button class="row" id="goHome"><span class="ms">home</span><span class="two">Get me home<small id="homeSub">Set your home in Settings</small></span></button>
+      <button class="swap" id="btnSwap" aria-label="Reverse the journey"><span class="ms">swap_vert</span></button>
+    </div>
+    <div class="tiles" id="tiles"></div>
+  </div>
+
+  <div id="view">
+    <section data-v="near">
+      <h2 id="nearTitle">Departures near you</h2>
+      <p class="hint" id="nearStops"></p>
+      <div id="deps"></div>
+      <h3 id="vehTitle">Closest vehicles</h3>
+      <div id="nearVeh"></div>
     </section>
 
-    <section class="tab" id="tab-route" hidden>
-      <div class="field">
-        <label for="from">From (A)</label>
-        <div class="inrow">
-          <input id="from" placeholder="Address, stop or place" autocomplete="off">
-          <button class="btn" data-me="from" title="My location">📍</button>
-          <button class="btn" data-pick="from" title="Pick on map">🗺️</button>
-        </div>
-        <div class="sug" id="from-sug" hidden></div>
-      </div>
-      <div class="field">
-        <label for="to">To (B)</label>
-        <div class="inrow">
-          <input id="to" placeholder="Address, stop or place" autocomplete="off">
-          <button class="btn" data-me="to" title="My location">📍</button>
-          <button class="btn" data-pick="to" title="Pick on map">🗺️</button>
-        </div>
-        <div class="sug" id="to-sug" hidden></div>
-      </div>
-      <div class="row">
-        <select id="when">
-          <option value="now">Leave now</option>
-          <option value="dep">Depart at</option>
-          <option value="arr">Arrive by</option>
-        </select>
-        <input type="datetime-local" id="whenTime" hidden>
-        <button class="btn" id="swap" title="Swap A and B">⇅</button>
-        <button class="btn primary" id="plan">Find fastest route</button>
-      </div>
-      <div id="planOut" style="margin-top:12px"></div>
+    <section data-v="walk" hidden>
+      <h2>Within walking distance</h2>
+      <p class="hint">Rings show roughly 5, 10 and 15 minutes on foot.</p>
+      <div id="walkList"></div>
     </section>
-  </aside>
-  <div id="map"></div>
+
+    <section data-v="bike" hidden>
+      <h2>nextbike near you</h2>
+      <p class="hint">Live bike counts at the nearest stations.</p>
+      <div id="bikeList"></div>
+    </section>
+
+    <section data-v="search" hidden>
+      <div class="vhead">
+        <button class="icon" id="searchBack" aria-label="Back"><span class="ms">arrow_back</span></button>
+        <h2>Plan a journey</h2>
+      </div>
+      <div class="fields">
+        <div class="field">
+          <span class="dot a">A</span>
+          <input id="from" placeholder="From" autocomplete="off" enterkeyhint="next">
+          <div class="sug" id="from-sug" hidden></div>
+        </div>
+        <div class="field">
+          <span class="dot b">B</span>
+          <input id="to" placeholder="Where to?" autocomplete="off" enterkeyhint="search">
+          <div class="sug" id="to-sug" hidden></div>
+        </div>
+        <button class="swap inline" id="swap2" aria-label="Swap start and destination"><span class="ms">swap_vert</span></button>
+      </div>
+      <div class="seg" id="when">
+        <button data-w="now" class="on">Leave now</button>
+        <button data-w="dep">Depart at</button>
+        <button data-w="arr">Arrive by</button>
+      </div>
+      <input type="datetime-local" id="whenTime" class="timebox" hidden>
+      <div class="actions">
+        <button class="btn" id="plan">Find fastest route</button>
+        <button class="btn tonal" id="saveFav" hidden><span class="ms">star</span> Save place</button>
+      </div>
+      <div id="planOut"></div>
+    </section>
+  </div>
+</section>
+
+<div id="modal" hidden>
+  <div class="scrim" id="scrim"></div>
+  <div class="panel" role="dialog" aria-modal="true">
+    <div class="grab"></div>
+    <div id="modalBody"></div>
+  </div>
 </div>
+<div id="toast" role="status" hidden></div>
 
-<script>
-const API = 'https://api.transitous.org/api/v1';
-const TZ = 'Europe/Berlin';
-const LEIPZIG = [51.3397, 12.3731];
-const CITY_BOUNDS = L.latLngBounds([51.26, 12.20], [51.44, 12.56]);
-
-const MODES = {
-  TRAM:  { label:'Tram',     color:'#e2001a' },
-  BUS:   { label:'Bus',      color:'#7b2d8e' },
-  SBAHN: { label:'S-Bahn',   color:'#008d4f' },
-  TRAIN: { label:'Regional', color:'#1f5fbf' },
-  LONG:  { label:'ICE/IC',   color:'#444444' },
-  OTHER: { label:'Other',    color:'#8a8a8a' },
-};
-function cat(m) {
-  switch (m) {
-    case 'TRAM': case 'CABLE_CAR': return 'TRAM';
-    case 'BUS': case 'COACH': case 'TROLLEYBUS': case 'ODM': return 'BUS';
-    case 'METRO': case 'SUBURBAN': case 'SUBWAY': return 'SBAHN';
-    case 'REGIONAL_RAIL': case 'REGIONAL_FAST_RAIL': case 'RAIL': return 'TRAIN';
-    case 'HIGHSPEED_RAIL': case 'LONG_DISTANCE': case 'NIGHT_RAIL': return 'LONG';
-    default: return 'OTHER';
-  }
-}
-const enabled = new Set(Object.keys(MODES));
-
-// ---------- helpers ----------
-const $ = s => document.querySelector(s);
-const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const hhmm = t => new Date(t).toLocaleTimeString('de-DE', { hour:'2-digit', minute:'2-digit', timeZone:TZ });
-const debounce = (fn, ms) => { let h; return (...a) => { clearTimeout(h); h = setTimeout(() => fn(...a), ms); }; };
-const validColor = c => (typeof c === 'string' && /^[0-9a-f]{6}$/i.test(c)) ? '#' + c : null;
-function textOn(hex) {
-  const n = parseInt(hex.slice(1), 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255;
-  return (0.299*r + 0.587*g + 0.114*b) > 160 ? '#111' : '#fff';
-}
-function badge(name, color, c) {
-  const bg = validColor(color) || MODES[c].color;
-  return `<span class="badge" style="background:${bg};color:${textOn(bg)}">${esc(name || MODES[c].label)}</span>`;
-}
-function dist(a, b) { // metres, [lat,lon]
-  const R = 6371000, toR = Math.PI / 180;
-  const dLat = (b[0]-a[0])*toR, dLon = (b[1]-a[1])*toR;
-  const x = Math.sin(dLat/2)**2 + Math.cos(a[0]*toR)*Math.cos(b[0]*toR)*Math.sin(dLon/2)**2;
-  return 2 * R * Math.asin(Math.sqrt(x));
-}
-const fmtDist = m => m < 1000 ? `${Math.round(m/10)*10} m` : `${(m/1000).toFixed(1)} km`;
-function inMin(t) { const m = Math.round((t - Date.now()) / 60000); return m <= 0 ? 'now' : `${m} min`; }
-function delayHtml(actual, sched) {
-  if (!sched || !actual) return '';
-  const d = Math.round((actual - sched) / 60000);
-  if (d >= 1) return ` <span class="late">+${d}</span>`;
-  if (d <= -1) return ` <span class="ontime">${d}</span>`;
-  return ' <span class="ontime">on time</span>';
-}
-function decode(str, precision = 5) { // Google polyline, float-safe for precision 7
-  const f = Math.pow(10, precision), out = [];
-  let i = 0, lat = 0, lon = 0;
-  const next = () => { let res = 0, mul = 1, b; do { b = str.charCodeAt(i++) - 63; res += (b & 31) * mul; mul *= 32; } while (b >= 32); return (res % 2) ? -(res + 1) / 2 : res / 2; };
-  while (i < str.length) { lat += next(); lon += next(); out.push([lat / f, lon / f]); }
-  return out;
-}
-async function api(path, params) {
-  const u = new URL(API + path);
-  for (const [k, v] of Object.entries(params)) if (v != null) u.searchParams.set(k, v);
-  const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), 25000);
-  try {
-    const r = await fetch(u, { signal: ctl.signal });
-    if (!r.ok) throw new Error(`Server said ${r.status}`);
-    return await r.json();
-  } finally { clearTimeout(to); }
-}
-
-// ---------- map ----------
-const map = L.map('map', { zoomControl:true }).setView(LEIPZIG, 14);
-L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-  maxZoom: 19, className: 'basemap',
-  attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · Transit data: <a href="https://transitous.org">Transitous</a> / DELFI'
-}).addTo(map);
-const vehLayer = L.layerGroup().addTo(map);
-const routeLayer = L.layerGroup().addTo(map);
-const meLayer = L.layerGroup().addTo(map);
-
-// ---------- mode filter chips ----------
-function renderChips(counts = {}) {
-  $('#chips').innerHTML = Object.entries(MODES).map(([k, m]) =>
-    `<span class="chip ${enabled.has(k) ? '' : 'off'}" data-m="${k}"><i style="background:${m.color}"></i>${m.label} <b>${counts[k] ?? ''}</b></span>`).join('');
-}
-$('#chips').addEventListener('click', e => {
-  const c = e.target.closest('.chip'); if (!c) return;
-  const k = c.dataset.m; enabled.has(k) ? enabled.delete(k) : enabled.add(k);
-  tick(); renderDeps();
-});
-renderChips();
-
-// ---------- live vehicles ----------
-let trips = new Map();      // tripId -> {id,line,cat,color,segs[]}
-const markers = new Map();  // tripId -> L.marker
-let lastFetch = 0, fetchErr = null;
-
-function cumDist(pts) { const c = [0]; for (let i = 1; i < pts.length; i++) c.push(c[i-1] + dist(pts[i-1], pts[i])); return c; }
-
-async function loadVehicles() {
-  const z = map.getZoom();
-  const b = z < 11 ? CITY_BOUNDS : map.getBounds().pad(0.15);
-  const now = Date.now();
-  try {
-    const data = await api('/map/trips', {
-      min: `${b.getSouth().toFixed(5)},${b.getWest().toFixed(5)}`,
-      max: `${b.getNorth().toFixed(5)},${b.getEast().toFixed(5)}`,
-      startTime: new Date(now).toISOString(),
-      endTime: new Date(now + 120000).toISOString(),
-      zoom: Math.max(z, 14),
-    });
-    const next = new Map();
-    for (const s of data) {
-      const pts = decode(s.polyline || '', 5);
-      if (!pts.length) continue;
-      const seg = { from: s.from, to: s.to, dep: Date.parse(s.departure), arr: Date.parse(s.arrival),
-        sdep: Date.parse(s.scheduledDeparture), sarr: Date.parse(s.scheduledArrival), rt: s.realTime, pts, cum: cumDist(pts) };
-      for (const t of (s.trips || [])) {
-        let tr = next.get(t.tripId);
-        if (!tr) { tr = { id: t.tripId, line: t.routeShortName || t.displayName || '', mode: s.mode, cat: cat(s.mode), color: s.routeColor, segs: [] }; next.set(t.tripId, tr); }
-        tr.segs.push(seg);
-      }
-    }
-    for (const tr of next.values()) tr.segs.sort((a, b) => a.dep - b.dep);
-    trips = next; lastFetch = Date.now(); fetchErr = null;
-  } catch (e) { fetchErr = e; }
-  tick();
-}
-
-function along(s, f) {
-  if (s.pts.length < 2) return s.pts[0];
-  const total = s.cum[s.cum.length - 1]; if (!total) return s.pts[0];
-  const d = Math.min(Math.max(f, 0), 1) * total;
-  let i = 1; while (i < s.cum.length - 1 && s.cum[i] < d) i++;
-  const a = s.pts[i-1], b = s.pts[i], len = s.cum[i] - s.cum[i-1], r = len ? (d - s.cum[i-1]) / len : 0;
-  return [a[0] + (b[0]-a[0]) * r, a[1] + (b[1]-a[1]) * r];
-}
-function posAt(tr, t) {
-  const s = tr.segs.find(x => x.arr >= t);
-  if (!s) return null;
-  if (s.dep > t) return { ll: s.pts[0], seg: s, moving: false };
-  return { ll: along(s, (t - s.dep) / Math.max(1, s.arr - s.dep)), seg: s, moving: true };
-}
-function vehIcon(tr) {
-  const bg = validColor(tr.color) || MODES[tr.cat].color;
-  return L.divIcon({ className: '', iconSize: [0, 0],
-    html: `<div class="vm ${tr.cat}" style="background:${bg};color:${textOn(bg)}">${esc(tr.line || '•')}</div>` });
-}
-function vehPopup(id) {
-  const tr = trips.get(id); if (!tr || !tr.cur) return 'No longer in view';
-  const s = tr.cur.seg;
-  let h = `${badge(tr.line, tr.color, tr.cat)} <b>${MODES[tr.cat].label}</b><br>`;
-  h += tr.cur.moving
-    ? `Next stop: <b>${esc(s.to.name)}</b><br>arrives ${hhmm(s.arr)} (${inMin(s.arr)})${delayHtml(s.arr, s.sarr)}<br><span class="sub">from ${esc(s.from.name)}</span>`
-    : `At <b>${esc(s.from.name)}</b>, departs ${hhmm(s.dep)} (${inMin(s.dep)})${delayHtml(s.dep, s.sdep)}`;
-  h += `<br><span class="sub">${s.rt ? '● real-time position' : '○ timetable estimate (no live data)'}</span>`;
-  if (me) h += `<br><b>${fmtDist(dist([me.lat, me.lon], tr.cur.ll))}</b> from you`;
-  return h;
-}
-
-function tick() {
-  const t = Date.now(), seen = new Set(), counts = {};
-  for (const tr of trips.values()) {
-    const p = posAt(tr, t); tr.cur = p;
-    if (!p) continue;
-    counts[tr.cat] = (counts[tr.cat] || 0) + 1;
-    if (!enabled.has(tr.cat)) continue;
-    seen.add(tr.id);
-    let m = markers.get(tr.id);
-    if (!m) {
-      m = L.marker(p.ll, { icon: vehIcon(tr), zIndexOffset: tr.cat === 'BUS' ? 0 : 500 }).addTo(vehLayer);
-      m.bindPopup(() => vehPopup(tr.id));
-      markers.set(tr.id, m);
-    } else m.setLatLng(p.ll);
-    const el = m.getElement()?.firstChild;
-    if (el) { el.classList.toggle('stopped', !p.moving); el.classList.toggle('sched', !p.seg.rt); }
-    if (m.isPopupOpen() && t % 5000 < 1000) m.setPopupContent(vehPopup(tr.id));
-  }
-  for (const [id, m] of markers) if (!seen.has(id)) { vehLayer.removeLayer(m); markers.delete(id); }
-  renderChips(counts);
-  updateStatus(seen.size);
-}
-function updateStatus(n) {
-  const st = $('#status'), ago = Math.round((Date.now() - lastFetch) / 1000);
-  if (fetchErr && (!lastFetch || ago > 90)) { st.className = 'err'; $('#statusText').textContent = 'Live data unavailable — retrying…'; return; }
-  if (!lastFetch) return;
-  st.className = 'live';
-  $('#statusText').textContent = `Live · ${n} vehicles on map · updated ${ago}s ago${fetchErr ? ' (last refresh failed)' : ''}`;
-}
-setInterval(tick, 1000);
-setInterval(loadVehicles, 20000);
-map.on('moveend', debounce(loadVehicles, 600));
-loadVehicles();
-
-// ---------- my location ----------
-let me = null, depLoadedAt = null, watchId = null, pick = null;
-function setMe(lat, lon, acc, label) {
-  const moved = !depLoadedAt || dist(depLoadedAt, [lat, lon]) > 150;
-  me = { lat, lon };
-  meLayer.clearLayers();
-  if (acc) L.circle([lat, lon], { radius: acc, color: '#0a66d8', weight: 1, fillOpacity: .08 }).addTo(meLayer);
-  L.circleMarker([lat, lon], { radius: 8, color: '#fff', weight: 3, fillColor: '#0a66d8', fillOpacity: 1 }).addTo(meLayer).bindTooltip('You');
-  $('#locLabel').textContent = label;
-  if (moved) { depLoadedAt = [lat, lon]; loadDeps(); }
-  renderNearVeh();
-}
-$('#locate').onclick = () => {
-  if (!navigator.geolocation) { $('#locLabel').textContent = 'This browser cannot share location. Use “Set on map”.'; return; }
-  $('#locLabel').textContent = 'Finding you…';
-  let first = true;
-  if (watchId != null) navigator.geolocation.clearWatch(watchId);
-  watchId = navigator.geolocation.watchPosition(p => {
-    setMe(p.coords.latitude, p.coords.longitude, p.coords.accuracy, `Using your GPS location (±${Math.round(p.coords.accuracy)} m)`);
-    if (first) { map.setView([p.coords.latitude, p.coords.longitude], 16); first = false; }
-  }, err => {
-    $('#locLabel').textContent = `Couldn’t get your location (${err.message || 'denied'}). Use “Set on map” instead.`;
-  }, { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 });
-};
-$('#setLoc').onclick = () => setPick('me');
-
-// ---------- departures near me ----------
-let depData = [], depStops = [];
-async function loadDeps() {
-  if (!me) return;
-  try {
-    const stops = (await api('/reverse-geocode', { place: `${me.lat},${me.lon}`, type: 'STOP' }))
-      .filter(s => s.type === 'STOP')
-      .map(s => ({ ...s, d: dist([me.lat, me.lon], [s.lat, s.lon]) }))
-      .sort((a, b) => (a.id.startsWith('de-DELFI') ? 0 : 1) - (b.id.startsWith('de-DELFI') ? 0 : 1) || a.d - b.d);
-    const near = stops.filter(s => s.id.startsWith('de-DELFI')).sort((a, b) => a.d - b.d);
-    const best = near[0] || stops[0];
-    if (!best || best.d > 3000) { $('#deps').innerHTML = '<div class="hint">No public transport stop within 3 km.</div>'; depData = []; return; }
-    depStops = near.slice(0, 4);
-    const r = await api('/stoptimes', { stopId: best.id, n: 60, radius: 500 });
-    const seen = new Set();
-    depData = (r.stopTimes || []).filter(s => {
-      const k = `${s.routeShortName}|${s.headsign}|${s.place.scheduledDeparture}`;
-      if (seen.has(k)) return false; seen.add(k); return true;
-    });
-    renderDeps();
-  } catch (e) { $('#deps').innerHTML = `<div class="err">Couldn’t load departures: ${esc(e.message)}</div>`; }
-}
-function renderDeps() {
-  if (!me) return;
-  $('#depStops').innerHTML = depStops.length ? 'Stops within ~500 m: ' + depStops.map(s => `${esc(s.name.replace(/^Leipzig,\s*/, ''))} (${fmtDist(s.d)})`).join(', ') : '';
-  const now = Date.now();
-  const rows = depData
-    .map(s => ({ s, t: Date.parse(s.place.departure || s.place.arrival), st: Date.parse(s.place.scheduledDeparture || s.place.scheduledArrival), c: cat(s.mode) }))
-    .filter(x => x.t > now - 30000 && enabled.has(x.c))
-    .sort((a, b) => a.t - b.t).slice(0, 25);
-  if (!rows.length) { $('#deps').innerHTML = '<div class="hint">No upcoming departures for the selected modes.</div>'; return; }
-  $('#deps').innerHTML = rows.map(({ s, t, st, c }) => {
-    const cancelled = s.cancelled || s.tripCancelled || s.place.cancelled;
-    return `<div class="dep ${cancelled ? 'cancel' : ''}">
-      ${badge(s.routeShortName || s.displayName, s.routeColor, c)}
-      <div class="mid"><div class="hs">${esc(s.headsign)}</div>
-        <div class="sub">${esc(s.place.name.replace(/^Leipzig,\s*/, ''))}${s.place.track ? ' · ' + esc(s.place.track) : ''} · ${MODES[c].label}${s.realTime ? '' : ' · timetable only'}</div></div>
-      <div class="when"><div class="big">${cancelled ? 'cancelled' : inMin(t)}</div><div class="sub">${hhmm(t)}${s.realTime ? delayHtml(t, st) : ''}</div></div>
-    </div>`;
-  }).join('');
-}
-setInterval(renderDeps, 15000);
-setInterval(loadDeps, 30000);
-
-// ---------- vehicles closest to me ----------
-function renderNearVeh() {
-  if (!me) return;
-  const list = [];
-  for (const tr of trips.values()) {
-    if (!tr.cur || !enabled.has(tr.cat)) continue;
-    const d = dist([me.lat, me.lon], tr.cur.ll);
-    if (d < 2000) list.push({ tr, d });
-  }
-  list.sort((a, b) => a.d - b.d);
-  $('#nearVeh').innerHTML = list.length ? list.slice(0, 10).map(({ tr, d }) => {
-    const s = tr.cur.seg;
-    const eta = inMin(s.arr);
-    const what = tr.cur.moving ? `→ ${esc(s.to.name.replace(/^Leipzig,\s*/, ''))} ${eta === 'now' ? 'arriving now' : 'in ' + eta}` : `waiting at ${esc(s.from.name.replace(/^Leipzig,\s*/, ''))}`;
-    return `<div class="veh-row" data-id="${esc(tr.id)}">${badge(tr.line, tr.color, tr.cat)}
-      <div class="mid"><div class="sub" style="color:var(--fg)">${what}</div><div class="sub">${MODES[tr.cat].label}${s.rt ? ' · live' : ' · estimated'}</div></div>
-      <div class="when"><b>${fmtDist(d)}</b></div></div>`;
-  }).join('') : '<div class="hint">No vehicles within 2 km right now (zoom the map to your area if you set your location far away).</div>';
-}
-$('#nearVeh').addEventListener('click', e => {
-  const r = e.target.closest('.veh-row'); if (!r) return;
-  const m = markers.get(r.dataset.id); if (m) { map.setView(m.getLatLng(), Math.max(map.getZoom(), 16)); m.openPopup(); }
-});
-setInterval(renderNearVeh, 3000);
-
-// ---------- tabs ----------
-document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
-  document.querySelectorAll('nav button').forEach(x => x.classList.toggle('on', x === b));
-  $('#tab-near').hidden = b.dataset.tab !== 'near';
-  $('#tab-route').hidden = b.dataset.tab !== 'route';
-});
-
-// ---------- route planner ----------
-const places = { from: null, to: null };
-const pins = { from: null, to: null };
-function setPlace(key, p) {
-  places[key] = p;
-  $('#' + key).value = p ? p.name : '';
-  if (pins[key]) { map.removeLayer(pins[key]); pins[key] = null; }
-  if (p) pins[key] = L.marker([p.lat, p.lon], { icon: L.divIcon({ className: '', iconSize: [0, 0],
-    html: `<div class="vm" style="background:${key === 'from' ? '#111' : '#0a66d8'};color:#fff;height:22px;line-height:19px;font-size:12px">${key === 'from' ? 'A' : 'B'}</div>` }) }).addTo(map);
-}
-function placeLabel(r) {
-  const area = (r.areas || []).filter(a => a.adminLevel >= 6).sort((a, b) => b.adminLevel - a.adminLevel)[0];
-  return [r.zip, area?.name].filter(Boolean).join(' ');
-}
-function setupPlaceInput(key) {
-  const inp = $('#' + key), box = $('#' + key + '-sug');
-  let results = [];
-  inp.addEventListener('input', debounce(async () => {
-    places[key] = null;
-    const q = inp.value.trim();
-    if (q.length < 2) { box.hidden = true; return; }
-    try {
-      const c = map.getCenter();
-      results = (await api('/geocode', { text: q, place: `${c.lat.toFixed(4)},${c.lng.toFixed(4)}`, placeBias: 5 })).slice(0, 8);
-      box.innerHTML = results.map((r, i) => `<div data-i="${i}">${r.type === 'STOP' ? '🚏 ' : r.type === 'ADDRESS' ? '🏠 ' : '📌 '}${esc(r.name)} <small>${esc(placeLabel(r))}</small></div>`).join('') || '<div class="hint">No matches</div>';
-      box.hidden = false;
-    } catch (e) { box.innerHTML = `<div class="err">${esc(e.message)}</div>`; box.hidden = false; }
-  }, 250));
-  box.addEventListener('mousedown', e => {
-    const d = e.target.closest('[data-i]'); if (!d) return;
-    const r = results[+d.dataset.i];
-    setPlace(key, { name: r.name, lat: r.lat, lon: r.lon, id: r.type === 'STOP' ? r.id : null });
-    box.hidden = true;
-  });
-  inp.addEventListener('blur', () => setTimeout(() => box.hidden = true, 150));
-  inp.addEventListener('keydown', e => {
-    if (e.key === 'Enter' && results.length && !places[key]) { const r = results[0]; setPlace(key, { name: r.name, lat: r.lat, lon: r.lon, id: r.type === 'STOP' ? r.id : null }); box.hidden = true; }
-  });
-}
-setupPlaceInput('from'); setupPlaceInput('to');
-
-document.querySelectorAll('[data-me]').forEach(b => b.onclick = () => {
-  if (!me) { alert('Set your location first: “Use my location” or “Set on map” in the Near me tab.'); return; }
-  setPlace(b.dataset.me, { name: 'My location', lat: me.lat, lon: me.lon });
-});
-document.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => setPick(b.dataset.pick));
-function setPick(what) {
-  pick = pick === what ? null : what;
-  document.querySelectorAll('[data-pick], #setLoc').forEach(b => b.classList.toggle('on', (b.dataset.pick || 'me') === pick));
-  map.getContainer().style.cursor = pick ? 'crosshair' : '';
-}
-map.on('click', async e => {
-  if (!pick) return;
-  const what = pick; setPick(null);
-  const { lat, lng } = e.latlng;
-  if (what === 'me') { setMe(lat, lng, 0, 'Using the spot you picked on the map'); return; }
-  setPlace(what, { name: `Dropped pin (${lat.toFixed(4)}, ${lng.toFixed(4)})`, lat, lon: lng });
-  try {
-    const r = (await api('/reverse-geocode', { place: `${lat},${lng}` }))[0];
-    if (r && dist([lat, lng], [r.lat, r.lon]) < 150 && places[what]?.lat === lat) {
-      places[what].name = r.name + (r.type === 'ADDRESS' && r.houseNumber ? ' ' + r.houseNumber : '');
-      $('#' + what).value = places[what].name;
-    }
-  } catch {}
-});
-
-$('#when').onchange = () => {
-  const v = $('#when').value, t = $('#whenTime');
-  t.hidden = v === 'now';
-  if (!t.value) { const d = new Date(Date.now() + 15 * 60000); d.setSeconds(0, 0); t.value = new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); }
-};
-$('#swap').onclick = () => { const a = places.from, b = places.to; setPlace('from', b); setPlace('to', a); };
-$('#plan').onclick = plan;
-
-let itins = [];
-async function plan() {
-  const out = $('#planOut');
-  for (const k of ['from', 'to']) if (!places[k]) { out.innerHTML = `<div class="err">Choose ${k === 'from' ? 'a start (A)' : 'a destination (B)'} from the suggestions, use 📍, or pick it on the map 🗺️.</div>`; return; }
-  out.innerHTML = '<div class="hint">Searching for connections…</div>';
-  const w = $('#when').value;
-  const ref = p => p.id || `${p.lat},${p.lon}`;
-  try {
-    const r = await api('/plan', {
-      fromPlace: ref(places.from), toPlace: ref(places.to), numItineraries: 6,
-      time: w === 'now' ? null : new Date($('#whenTime').value).toISOString(),
-      arriveBy: w === 'arr' ? 'true' : null,
-    });
-    itins = (r.itineraries || []).filter(it => it.legs.some(l => l.mode !== 'WALK'));
-    const walk = (r.direct || []).find(d => d.legs?.every(l => l.mode === 'WALK'));
-    itins.sort((a, b) => Date.parse(a.endTime) - Date.parse(b.endTime) || a.duration - b.duration);
-    if (!itins.length && !walk) { out.innerHTML = '<div class="hint">No connection found for that time.</div>'; return; }
-    const minDur = Math.min(...itins.map(i => i.duration));
-    let html = '';
-    if (walk) html += `<div class="hint" style="margin-bottom:8px">🚶 Walking the whole way takes about <b>${Math.round(walk.duration / 60)} min</b>${itins.length && walk.duration <= minDur ? ' — that’s faster than any public transport option!' : '.'}</div>`;
-    html += itins.map((it, i) => {
-      const start = Date.parse(it.startTime), end = Date.parse(it.endTime);
-      const firstT = it.legs.find(l => l.mode !== 'WALK');
-      const tags = (i === 0 ? '<span class="tag fast">⚡ Fastest arrival</span>' : '') + (it.duration === minDur && i !== 0 ? '<span class="tag">Shortest trip</span>' : '');
-      const legs = it.legs.map(l => l.mode === 'WALK'
-        ? `<span class="sub">🚶${Math.max(1, Math.round(l.duration / 60))}</span>`
-        : badge(l.routeShortName || l.displayName, l.routeColor, cat(l.mode))).join(' <span class="sub">›</span> ');
-      return `<div class="it ${i === 0 ? 'sel' : ''}" data-i="${i}">
-        <div class="top"><span>${hhmm(start)} → ${hhmm(end)}${tags}</span><span>${Math.round(it.duration / 60)} min</span></div>
-        <div class="legs">${legs}</div>
-        <div class="sub">${it.transfers} transfer${it.transfers === 1 ? '' : 's'}${firstT ? ` · ${esc(firstT.routeShortName || '')} from ${esc(firstT.from.name.replace(/^Leipzig,\s*/, ''))} at ${hhmm(firstT.startTime)}${firstT.realTime ? delayHtml(Date.parse(firstT.startTime), Date.parse(firstT.scheduledStartTime)) : ''}` : ''} · leave ${start > Date.now() ? 'in ' + inMin(start) : 'now'}</div>
-        <div class="detail" hidden></div>
-      </div>`;
-    }).join('');
-    out.innerHTML = html;
-    if (itins.length) showItin(0);
-  } catch (e) { out.innerHTML = `<div class="err">Route search failed: ${esc(e.message)}</div>`; }
-}
-$('#planOut').addEventListener('click', e => { const c = e.target.closest('.it'); if (c) showItin(+c.dataset.i); });
-
-function showItin(i) {
-  const it = itins[i]; if (!it) return;
-  document.querySelectorAll('.it').forEach(el => { const on = +el.dataset.i === i; el.classList.toggle('sel', on); el.querySelector('.detail').hidden = !on; });
-  const card = document.querySelector(`.it[data-i="${i}"] .detail`);
-  card.innerHTML = it.legs.map(l => {
-    if (l.mode === 'WALK') return `<div class="lg"><span class="t">${hhmm(l.startTime)}</span><span>🚶 Walk ${Math.max(1, Math.round(l.duration / 60))} min${l.distance ? ` (${fmtDist(l.distance)})` : ''} to <b>${esc(l.to.name === 'END' ? 'destination' : l.to.name)}</b></span></div>`;
-    const c = cat(l.mode), n = (l.intermediateStops || []).length + 1;
-    return `<div class="lg"><span class="t">${hhmm(l.startTime)}</span><span>${badge(l.routeShortName || l.displayName, l.routeColor, c)} ${MODES[c].label} towards <b>${esc(l.headsign)}</b>${l.realTime ? delayHtml(Date.parse(l.startTime), Date.parse(l.scheduledStartTime)) : ''}<br>
-      <span class="sub">${esc(l.from.name)}${l.from.track ? ' (' + esc(l.from.track) + ')' : ''} → ${esc(l.to.name)} · ${n} stop${n === 1 ? '' : 's'} · arr ${hhmm(l.endTime)}${l.cancelled ? ' · <span class="late">CANCELLED</span>' : ''}</span></span></div>`;
-  }).join('') + `<div class="lg"><span class="t">${hhmm(it.endTime)}</span><span>🏁 Arrive</span></div>`;
-  routeLayer.clearLayers();
-  const all = [];
-  for (const l of it.legs) {
-    const pts = l.legGeometry ? decode(l.legGeometry.points, l.legGeometry.precision || 5) : [[l.from.lat, l.from.lon], [l.to.lat, l.to.lon]];
-    all.push(...pts);
-    const walk = l.mode === 'WALK';
-    const color = walk ? '#555' : (validColor(l.routeColor) || MODES[cat(l.mode)].color);
-    if (!walk) L.polyline(pts, { color: '#fff', weight: 9, opacity: .9 }).addTo(routeLayer);
-    L.polyline(pts, { color, weight: walk ? 4 : 6, opacity: .95, dashArray: walk ? '2 8' : null, lineCap: 'round' }).addTo(routeLayer);
-    if (!walk) L.circleMarker([l.from.lat, l.from.lon], { radius: 5, color, fillColor: '#fff', fillOpacity: 1, weight: 3 }).addTo(routeLayer).bindTooltip(l.from.name);
-  }
-  if (all.length) map.fitBounds(L.latLngBounds(all), { padding: [40, 40] });
-}
-</script>
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<script src="app.js"></script>
 </body>
 </html>
