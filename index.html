@@ -420,7 +420,8 @@ function renderNearVeh() {
   list.sort((a, b) => a.d - b.d);
   $('#nearVeh').innerHTML = list.length ? list.slice(0, 10).map(({ tr, d }) => {
     const s = tr.cur.seg;
-    const what = tr.cur.moving ? `→ ${esc(s.to.name.replace(/^Leipzig,\s*/, ''))} in ${inMin(s.arr)}` : `waiting at ${esc(s.from.name.replace(/^Leipzig,\s*/, ''))}`;
+    const eta = inMin(s.arr);
+    const what = tr.cur.moving ? `→ ${esc(s.to.name.replace(/^Leipzig,\s*/, ''))} ${eta === 'now' ? 'arriving now' : 'in ' + eta}` : `waiting at ${esc(s.from.name.replace(/^Leipzig,\s*/, ''))}`;
     return `<div class="veh-row" data-id="${esc(tr.id)}">${badge(tr.line, tr.color, tr.cat)}
       <div class="mid"><div class="sub" style="color:var(--fg)">${what}</div><div class="sub">${MODES[tr.cat].label}${s.rt ? ' · live' : ' · estimated'}</div></div>
       <div class="when"><b>${fmtDist(d)}</b></div></div>`;
