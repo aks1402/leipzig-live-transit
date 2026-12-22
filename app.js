@@ -157,7 +157,7 @@ applyTheme();
 let trafficBroken = false, trafficStamp = 0;
 const trafficOn = () => !!settings.tomtomKey && settings.traffic && !trafficBroken;
 const trafficUrl = () => `https://api.tomtom.com/traffic/map/4/tile/flow/relative/{z}/{x}/{y}.pbf?key=${encodeURIComponent(settings.tomtomKey)}&t=${trafficStamp}`;
-const trafficOpacity = () => settings.trafficLayer ? ['case', ['<', ['get', 'traffic_level'], 0.8], 0.85, 0] : 0;
+const trafficOpacity = () => settings.trafficLayer ? ['case', ['<', ['coalesce', ['get', 'traffic_level'], 1], 0.7], 0.85, 0] : 0;
 function addTraffic() {
   if (!settings.tomtomKey || trafficBroken || map.getSource('traffic')) return;
   trafficStamp = Math.floor(Date.now() / 180000);
@@ -166,7 +166,7 @@ function addTraffic() {
   map.addLayer({ id: 'traffic-line', type: 'line', source: 'traffic', 'source-layer': 'Traffic flow',
     layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: { 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1.5, 16, 5],
-      'line-color': ['case', ['<', ['get', 'traffic_level'], 0.5], '#EF4444', '#F59E0B'], 'line-opacity': trafficOpacity() } },
+      'line-color': ['case', ['<', ['coalesce', ['get', 'traffic_level'], 1], 0.45], '#EF4444', '#F59E0B'], 'line-opacity': trafficOpacity() } },
     map.getLayer('route-case') ? 'route-case' : undefined);
 }
 function removeTraffic() {
@@ -179,9 +179,10 @@ function trafficLines() {
   const out = [];
   for (const f of map.querySourceFeatures('traffic', { sourceLayer: 'Traffic flow' })) {
     const lv = f.properties.road_closure ? 0 : f.properties.traffic_level;
-    if (!(lv < Traffic.SLOW)) continue;
+    if (!(lv < Traffic.BASELINE)) continue;
     const g = f.geometry, parts = g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : [];
-    for (const c of parts) out.push({ coords: c.map(([x, y]) => [y, x]), level: lv });
+    const oneSide = f.properties.traffic_road_coverage === 'one_side';
+    for (const c of parts) out.push({ coords: c.map(([x, y]) => [y, x]), level: lv, oneSide });
   }
   return out;
 }
@@ -1007,14 +1008,19 @@ $('#btnSettings').addEventListener('click', () => openSettings(false));
 $('#btnPlaces').addEventListener('click', openPlaces);
 function renderHomeSub() { $('#homeSub').textContent = saved.home ? short(saved.home.name) : 'Set your home in Settings'; }
 
-// Local testing only: inject fake traffic lines.
+// Local testing only: inject fake traffic lines, count traffic tile loads.
+let trafficTileLoads = 0;
+if (location.hostname === '127.0.0.1') map.on('sourcedata', e => { if (e.sourceId === 'traffic' && e.tile && e.tile.state === 'loaded') trafficTileLoads++; });
 if (location.hostname === '127.0.0.1') window.__lltTest = {
+  tileLoads: () => trafficTileLoads,
   setTraffic(lines) { const idx = Traffic.buildIndex(lines);
     for (const tr of trips.values()) tr.extra = (tr.cat === 'BUS' || tr.cat === 'TRAM')
       ? Traffic.tripExtras(tr.segs, { traffic: idx, embedded: embIndex, isTram: tr.cat === 'TRAM' }) : null;
     tick(); renderNear(); return [...trips.values()].filter(t => t.extra && t.extra.at(-1) > 0).map(t => ({ line: t.line, cat: t.cat, extraMin: +(t.extra.at(-1) / 60000).toFixed(1) })); },
+  trafficRaw: () => map.getSource('traffic') ? map.querySourceFeatures('traffic', { sourceLayer: 'Traffic flow' }).map(f => ({ p: f.properties, g: f.geometry })) : null,
+  trafficState: () => ({ hasKey: !!settings.tomtomKey, on: trafficOn(), broken: trafficBroken, source: !!map.getSource('traffic') }),
   popup: id => vehHtml(id).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
-  trips: () => [...trips.values()].map(t => ({ id: t.id, line: t.line, cat: t.cat, segs: t.segs.map(s => ({ pts: s.pts, lights: s.lights })) })),
+  trips: () => [...trips.values()].map(t => ({ id: t.id, line: t.line, cat: t.cat, extra: t.extra ? t.extra[t.extra.length - 1] : 0, segs: t.segs.map(s => ({ pts: s.pts, cum: s.cum, lights: s.lights })) })),
 };
 
 // ---------- start ----------

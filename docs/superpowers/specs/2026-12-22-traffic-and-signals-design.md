@@ -45,9 +45,12 @@ Chosen: A, because one small set of tiles covers every vehicle and doubles as th
    tracks (`embedded_rails=tram` on highways, or tram ways with `embedded=yes`).
 3. **Traffic delay** (per vehicle segment, only when the feed time is estimated ≈ / not PREDICTED-backed):
    sample the remaining path of the trip in the 2-min vehicle window and the trip's next stops;
-   for each ~50 m piece that matches a traffic line within ~15 m (for trams: only if the piece also
-   lies on an embedded-track section), extra time = piece's scheduled time × (1/level − 1) when
-   level < 0.8. Sum, cap at +3 min per trip, round to whole minutes for display.
+   for each ~50 m piece that matches a traffic line within ~15 m running the same way (one-direction
+   lines must point the way the vehicle travels; whole-road lines count both ways; cross streets never)
+   — for trams only if the piece also lies on an embedded-track section — extra time = piece's
+   scheduled time × (0.7/level − 1) when level < 0.7. 0.7 is ordinary daytime city speed relative to
+   an empty road (measured with the real key: median 0.68–0.72 on every road type, 22 Dec 10:00); the
+   timetable already allows for it. Sum, cap at +3 min per trip, round to whole minutes for display.
    Apply to the vehicle position (shift along its path), departures list for vehicles in view, and the
    popup. Label: "+N traffic".
 4. **Traffic lights**: within a segment, distribute a short dwell (bus ~15 s, tram ~6 s) at each light on

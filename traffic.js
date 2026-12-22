@@ -3,7 +3,10 @@
 (function (root) {
   const K = 111320, CELL = 0.002;
   const CAP_MS = 180000;           // never add more than 3 min of traffic delay per trip
-  const SLOW = 0.8;                // traffic_level below this counts as slower than normal
+  // TomTom levels are current speed ÷ empty-road speed. Ordinary daytime city traffic runs at about
+  // 0.7 (measured on Leipzig's main roads, 22 Dec 2026, 10:00) and the timetable already allows for it,
+  // so only traffic slower than that adds time.
+  const BASELINE = 0.7;
   const MIN_LEVEL = 0.2;           // closed or standing roads: treat as one fifth of normal speed
   const PIECE_M = 50;
 
@@ -32,20 +35,29 @@
           for (let lo = Math.floor(lo0 / CELL); lo <= Math.floor(lo1 / CELL); lo++) {
             const key = la + ':' + lo;
             if (!grid.has(key)) grid.set(key, []);
-            grid.get(key).push({ a, b, level: ln.level });
+            grid.get(key).push({ a, b, level: ln.level, oneSide: !!ln.oneSide });
           }
       }
     }
     return grid;
   }
 
+  const bearingOf = (a, b) => Math.atan2((b[1] - a[1]) * kx(a[0]), (b[0] - a[0]) * K) * 180 / Math.PI;
+  const angleDiff = (x, y) => { const d = Math.abs(x - y) % 360; return d > 180 ? 360 - d : d; };
+
   // Lowest traffic level of any line within maxM of the point, or null if none.
-  function levelNear(index, lat, lon, maxM = 15) {
+  // With a bearing (degrees), only lines along the direction of travel count: one-direction lines
+  // (oneSide, drawn in their direction of travel) must point the same way; whole-road lines either way.
+  function levelNear(index, lat, lon, maxM = 15, bearing = null) {
     const list = index && index.get(cellKey(lat, lon));
     if (!list) return null;
     let best = null;
     for (const s of list) {
       if (distToSeg([lat, lon], s.a, s.b).d > maxM) continue;
+      if (bearing !== null) {
+        const d = angleDiff(bearing, bearingOf(s.a, s.b));
+        if (s.oneSide ? d > 60 : Math.min(d, 180 - d) > 60) continue;
+      }
       const lv = Math.max(MIN_LEVEL, Number.isFinite(s.level) ? s.level : 1);
       if (best === null || lv < best) best = lv;
     }
@@ -70,10 +82,10 @@
     let extra = 0;
     for (let from = 0; from < total; from += PIECE_M) {
       const len = Math.min(PIECE_M, total - from), p = pointAlong(pts, cum, from + len / 2);
-      const lv = levelNear(traffic, p[0], p[1]);
-      if (lv === null || lv >= SLOW) continue;
+      const lv = levelNear(traffic, p[0], p[1], 15, bearingOf(pointAlong(pts, cum, from), pointAlong(pts, cum, from + len)));
+      if (lv === null || lv >= BASELINE) continue;
       if (isTram && !onEmbedded(embedded, p[0], p[1])) continue;
-      extra += durMs * (len / total) * (1 / lv - 1);
+      extra += durMs * (len / total) * (BASELINE / lv - 1);
     }
     return extra;
   }
@@ -133,5 +145,5 @@
     return j >= 0 ? extras[j] : extras[extras.length - 1];
   }
 
-  root.Traffic = { buildIndex, levelNear, buildEmbedded, onEmbedded, segmentExtra, signalsOnPath, distAt, tripExtras, extraAtStop, CAP_MS, SLOW };
+  root.Traffic = { buildIndex, levelNear, buildEmbedded, onEmbedded, segmentExtra, signalsOnPath, distAt, tripExtras, extraAtStop, CAP_MS, BASELINE };
 })(typeof window !== 'undefined' ? window : this);
