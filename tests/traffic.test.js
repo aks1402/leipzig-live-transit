@@ -45,4 +45,19 @@ eq('40 lights: moving half the time at most', T.distAt(1000, 60000, many, 15000,
 eq('zero-length, zero-duration: no NaN', T.distAt(0, 0, [], 6000, 10), 0);
 eq('past the end clamps', T.distAt(1000, 60000, [], 6000, 90000), 1000, 1e-6);
 
+// tripExtras — cumulative extra after each segment, capped
+var seg = { pts: P, cum: C, dep: 0, arr: 120000 };
+var O = { traffic: idx(0.5), embedded: NONE, isTram: false };
+eq('tripExtras accumulates', T.tripExtras([seg, seg], O), [120000, 180000]);
+eq('tripExtras no traffic', T.tripExtras([seg, seg], { traffic: T.buildIndex([]), embedded: NONE, isTram: false }), [0, 0]);
+eq('tripExtras empty trip', T.tripExtras([], O), []);
+
+// extraAtStop — traffic delay reached by a given stop
+var S3 = [{ from: { stopId: 'A' }, to: { stopId: 'B' } }, { from: { stopId: 'B' }, to: { stopId: 'C' } }], E3 = [60000, 150000];
+eq('extraAtStop first stop: nothing yet', T.extraAtStop(S3, E3, 'A'), 0);
+eq('extraAtStop middle stop', T.extraAtStop(S3, E3, 'B'), 60000);
+eq('extraAtStop last known stop', T.extraAtStop(S3, E3, 'C'), 150000);
+eq('extraAtStop stop beyond what we know', T.extraAtStop(S3, E3, 'Z'), 150000);
+eq('extraAtStop no extras', T.extraAtStop(S3, null, 'B'), 0);
+
 log.join('\n') + '\nPASS ' + pass + ' / FAIL ' + fail;

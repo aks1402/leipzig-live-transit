@@ -112,5 +112,25 @@
     return Math.min(total, pos + (t - time) * speed);
   }
 
-  root.Traffic = { buildIndex, levelNear, buildEmbedded, onEmbedded, segmentExtra, signalsOnPath, distAt, CAP_MS, SLOW };
+  // Cumulative extra time after each segment of a trip ({pts, cum, dep, arr}), capped at CAP_MS.
+  function tripExtras(segs, opts) {
+    const out = [];
+    let e = 0;
+    for (const s of segs || []) {
+      e = Math.min(CAP_MS, e + segmentExtra(s.pts, s.cum, s.arr - s.dep, opts));
+      out.push(e);
+    }
+    return out;
+  }
+
+  // Traffic delay a trip has picked up by the time it reaches stopId (all of it if the stop lies beyond its known segments).
+  function extraAtStop(segs, extras, stopId) {
+    if (!extras || !extras.length) return 0;
+    const k = segs.findIndex(x => x.from.stopId === stopId);
+    if (k >= 0) return k ? extras[k - 1] : 0;
+    const j = segs.findIndex(x => x.to.stopId === stopId);
+    return j >= 0 ? extras[j] : extras[extras.length - 1];
+  }
+
+  root.Traffic = { buildIndex, levelNear, buildEmbedded, onEmbedded, segmentExtra, signalsOnPath, distAt, tripExtras, extraAtStop, CAP_MS, SLOW };
 })(typeof window !== 'undefined' ? window : this);

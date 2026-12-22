@@ -306,17 +306,55 @@ async function loadVehicles() {
     }
     for (const tr of next.values()) tr.segs.sort((a, b2) => a.dep - b2.dep);
     trips = next; lastFetch = Date.now(); fetchErr = null;
+    applyTraffic();
   } catch (err) { fetchErr = err; }
   tick();
 }
+const DWELL = { TRAM: 6000, BUS: 15000 };   // pause at each traffic light (trams mostly get priority)
 function posAt(tr, t) {
   t -= MINUTE_MID; // leave and arrive in the middle of the timetable minute
-  const s = tr.segs.find(x => x.arr >= t);
-  if (!s) return null;
-  if (s.dep > t) return { ll: s.pts[0], seg: s, moving: false };
-  const total = s.cum[s.cum.length - 1];
-  return { ll: pointAt(s.pts, s.cum, total * (t - s.dep) / Math.max(1, s.arr - s.dep)), seg: s, moving: true };
+  const E = tr.extra || [];
+  for (let k = 0; k < tr.segs.length; k++) {
+    const s = tr.segs[k], extra = E[k] || 0;
+    const dep = s.dep + (k ? E[k - 1] || 0 : 0), arr = s.arr + extra;   // shifted by traffic delay so far
+    if (arr < t) continue;
+    const at = { seg: s, dep, arr, extra, depExtra: k ? E[k - 1] || 0 : 0 };
+    if (dep > t) return { ...at, ll: s.pts[0], moving: false };
+    const total = s.cum[s.cum.length - 1], dur = Math.max(1, arr - dep);
+    const d = DWELL[tr.cat] && s.lights ? Traffic.distAt(total, dur, s.lights, DWELL[tr.cat], t - dep) : total * (t - dep) / dur;
+    return { ...at, ll: pointAt(s.pts, s.cum, d), moving: true };
+  }
+  return null;
 }
+
+// ---------- traffic lights and traffic delay per trip ----------
+let roads = null, embIndex = null;
+const lightCache = new Map();
+fetch('data/leipzig-roads.json').then(r => r.json()).then(d => {
+  roads = d; embIndex = Traffic.buildEmbedded(d.embedded); applyTraffic();
+}).catch(() => {});
+function lightsFor(s) {
+  const key = s.from.stopId + '>' + s.to.stopId + ':' + Math.round(s.cum[s.cum.length - 1]);
+  if (lightCache.has(key)) return lightCache.get(key);
+  let la0 = 90, la1 = -90, lo0 = 180, lo1 = -180;
+  for (const [a, b] of s.pts) { la0 = Math.min(la0, a); la1 = Math.max(la1, a); lo0 = Math.min(lo0, b); lo1 = Math.max(lo1, b); }
+  const near = roads.signals.filter(([a, b]) => a > la0 - 3e-4 && a < la1 + 3e-4 && b > lo0 - 5e-4 && b < lo1 + 5e-4);
+  const v = near.length ? Traffic.signalsOnPath(s.pts, s.cum, near) : [];
+  lightCache.set(key, v);
+  return v;
+}
+// Recompute traffic-light positions and traffic delay for every trip in view.
+function applyTraffic() {
+  if (!roads) return;
+  const on = trafficOn(), index = on ? Traffic.buildIndex(trafficLines()) : null;
+  for (const tr of trips.values()) {
+    if (DWELL[tr.cat]) for (const s of tr.segs) if (!s.lights) s.lights = lightsFor(s);
+    tr.extra = on && (tr.cat === 'BUS' || tr.cat === 'TRAM')
+      ? Traffic.tripExtras(tr.segs, { traffic: index, embedded: embIndex, isTram: tr.cat === 'TRAM' }) : null;
+  }
+}
+map.on('sourcedata', debounce(e => { if (e.sourceId === 'traffic' && e.isSourceLoaded) { applyTraffic(); tick(); } }, 500));
+const trafficMin = ms => Math.round((ms || 0) / 60000);
 let routeLines = null;      // while a route is shown: only the lines it uses
 const shown = c => !focus || c === focus;
 const showTrip = tr => routeLines ? routeLines.has(tr.cat + '|' + tr.line) : shown(tr.cat);
@@ -349,11 +387,12 @@ map.on('load', loadVehicles);
 let popup = null, popupId = null;
 function vehHtml(id) {
   const tr = trips.get(id); if (!tr || !tr.cur) return 'No longer in view';
-  const s = tr.cur.seg;
+  const c = tr.cur, s = c.seg, tm = trafficMin(c.moving ? c.extra : c.depExtra);
   let h = `${badge(tr.line, tr.color, tr.cat)} <b>${MODES[tr.cat].label}</b><br>`;
-  h += tr.cur.moving
-    ? `Next stop <b>${esc(short(s.to.name))}</b><br>arrives ${hhmm(s.arr)} · ${inMin(s.arr)}${delayHtml(s.arr, s.sarr)}`
-    : `At <b>${esc(short(s.from.name))}</b><br>leaves ${hhmm(s.dep)} · ${inMin(s.dep)}${delayHtml(s.dep, s.sdep)}`;
+  h += c.moving
+    ? `Next stop <b>${esc(short(s.to.name))}</b><br>arrives ${hhmm(c.arr)} · ${inMin(c.arr)}${delayHtml(c.arr - c.extra, s.sarr)}`
+    : `At <b>${esc(short(s.from.name))}</b><br>leaves ${hhmm(c.dep)} · ${inMin(c.dep)}${delayHtml(c.dep - c.depExtra, s.sdep)}`;
+  if (tm >= 1) h += `<br><span class="late">+${tm} min for traffic</span>`;
   h += `<br><span style="color:var(--mut)">${s.rt ? '≈ position estimated from live delay' : '○ timetable only, no live data'}${me ? ' · ' + fmtDist(dist([me.lat, me.lon], tr.cur.ll)) + ' from you' : ''}</span>`;
   return h;
 }
@@ -564,14 +603,15 @@ function renderNear() {
   const now = Date.now();
   const rows = depData
     .map(s => { const st = Date.parse(s.place.scheduledDeparture || s.place.scheduledArrival);
-      return { s, st, t: notEarly(Date.parse(s.place.departure || s.place.arrival), st), c: cat(s.mode) }; })
+      const tr = est(s) && trips.get(s.tripId), extra = tr ? Traffic.extraAtStop(tr.segs, tr.extra, s.place.stopId) : 0;
+      return { s, st, extra, t: notEarly(Date.parse(s.place.departure || s.place.arrival), st) + extra, c: cat(s.mode) }; })
     .filter(x => x.t > now - 30000 && shown(x.c)).sort((a, b) => a.t - b.t).slice(0, 25);
-  $('#deps').innerHTML = rows.length ? rows.map(({ s, t, st, c }) => {
+  $('#deps').innerHTML = rows.length ? rows.map(({ s, t, st, c, extra }) => {
     const cancelled = s.cancelled || s.tripCancelled || s.place.cancelled;
     return `<div class="item ${cancelled ? 'cancel' : ''}">${badge(s.routeShortName || s.displayName, s.routeColor, c)}
       <div class="mid"><div class="t1">${esc(s.headsign)}</div>
       <div class="t2">${esc(short(s.place.name))}${s.place.track ? ' · ' + esc(s.place.track) : ''}${s.realTime ? '' : ' · timetable'}</div></div>
-      <div class="when"><div class="big"${est(s) ? ' title="Estimated: carried forward from an earlier live report"' : ''}>${cancelled ? 'cancelled' : (est(s) ? '≈ ' : '') + inMin(t)}</div><div class="t2">${hhmm(t)}${s.realTime ? delayHtml(t, st) : ''}</div></div></div>`;
+      <div class="when"><div class="big"${est(s) ? ' title="Estimated: carried forward from an earlier live report"' : ''}>${cancelled ? 'cancelled' : (est(s) ? '≈ ' : '') + inMin(t) + (trafficMin(extra) >= 1 ? ` · +${trafficMin(extra)} traffic` : '')}</div><div class="t2">${hhmm(t)}${s.realTime ? delayHtml(t - extra, st) : ''}</div></div></div>`;
   }).join('') : `<p class="hint">No upcoming ${focus ? MODES[focus].plural.toLowerCase() : 'departures'} from the stops near you.</p>`;
   renderNearVeh();
 }
@@ -587,7 +627,7 @@ function renderNearVeh() {
   }
   list.sort((a, b) => a.d - b.d);
   $('#nearVeh').innerHTML = list.length ? list.slice(0, 8).map(({ tr, d }) => {
-    const s = tr.cur.seg, eta = inMin(s.arr);
+    const s = tr.cur.seg, eta = inMin(tr.cur.arr);
     const what = tr.cur.moving ? `→ ${esc(short(s.to.name))} ${eta === 'now' ? 'arriving now' : 'in ' + eta}` : `waiting at ${esc(short(s.from.name))}`;
     return `<div class="item click" data-id="${esc(tr.id)}">${badge(tr.line, tr.color, tr.cat)}
       <div class="mid"><div class="t1" style="font-weight:500">${what}</div><div class="t2">${MODES[tr.cat].label}${s.rt ? ' · ≈ live delay' : ' · timetable'}</div></div>
@@ -953,6 +993,16 @@ function openMapOptions() {
 $('#btnSettings').addEventListener('click', () => openSettings(false));
 $('#btnPlaces').addEventListener('click', openPlaces);
 function renderHomeSub() { $('#homeSub').textContent = saved.home ? short(saved.home.name) : 'Set your home in Settings'; }
+
+// Local testing only: inject fake traffic lines.
+if (location.hostname === '127.0.0.1') window.__lltTest = {
+  setTraffic(lines) { const idx = Traffic.buildIndex(lines);
+    for (const tr of trips.values()) tr.extra = (tr.cat === 'BUS' || tr.cat === 'TRAM')
+      ? Traffic.tripExtras(tr.segs, { traffic: idx, embedded: embIndex, isTram: tr.cat === 'TRAM' }) : null;
+    tick(); renderNear(); return [...trips.values()].filter(t => t.extra && t.extra.at(-1) > 0).map(t => ({ line: t.line, cat: t.cat, extraMin: +(t.extra.at(-1) / 60000).toFixed(1) })); },
+  popup: id => vehHtml(id).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+  trips: () => [...trips.values()].map(t => ({ id: t.id, line: t.line, cat: t.cat, segs: t.segs.map(s => ({ pts: s.pts, lights: s.lights })) })),
+};
 
 // ---------- start ----------
 renderHomeSub();
