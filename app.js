@@ -61,12 +61,16 @@ function dist(a, b) { // metres between [lat,lon] pairs
   return 2 * R * Math.asin(Math.sqrt(x));
 }
 const fmtDist = m => m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1)} km`;
-const inMin = t => { const m = Math.round((t - Date.now()) / 60000); return m <= 0 ? 'now' : `${m} min`; };
+// Timetable times are whole minutes ("07:06"); trams and buses actually leave during that minute.
+const MINUTE_MID = 30000;
+// The live feed sometimes marks a vehicle as early; LVB trams and buses don't leave early, so never show one earlier than its timetable.
+const notEarly = (t, st) => (st && t < st ? st : t);
+// "now" only once the departure minute has begun
+const inMin = t => { const m = Math.round((t + MINUTE_MID - Date.now()) / 60000); return m <= 0 ? 'now' : `${m} min`; };
 function delayHtml(actual, sched) {
   if (!sched || !actual) return '';
   const d = Math.round((actual - sched) / 60000);
   if (d >= 1) return ` <span class="late">+${d}</span>`;
-  if (d <= -1) return ` <span class="ontime">${d}</span>`;
   return ' <span class="ontime">on time</span>';
 }
 function decode(str, precision = 5) { // Google polyline → [[lat,lon]], float-safe for precision 7
@@ -237,14 +241,15 @@ async function loadVehicles() {
   try {
     const data = await api('/map/trips', {
       min: `${s.toFixed(5)},${w.toFixed(5)}`, max: `${n.toFixed(5)},${e.toFixed(5)}`,
-      startTime: new Date(now).toISOString(), endTime: new Date(now + 120000).toISOString(), zoom: Math.max(Math.round(z), 14),
+      startTime: new Date(now - 60000).toISOString(), endTime: new Date(now + 120000).toISOString(), zoom: Math.max(Math.round(z), 14),
     });
     const next = new Map();
     for (const sg of data) {
       const pts = decode(sg.polyline || '', 5);
       if (!pts.length) continue;
-      const seg = { from: sg.from, to: sg.to, dep: Date.parse(sg.departure), arr: Date.parse(sg.arrival),
-        sdep: Date.parse(sg.scheduledDeparture), sarr: Date.parse(sg.scheduledArrival), rt: sg.realTime, pts, cum: cumDist(pts) };
+      const sdep = Date.parse(sg.scheduledDeparture), sarr = Date.parse(sg.scheduledArrival);
+      const seg = { from: sg.from, to: sg.to, dep: notEarly(Date.parse(sg.departure), sdep), arr: notEarly(Date.parse(sg.arrival), sarr),
+        sdep, sarr, rt: sg.realTime, pts, cum: cumDist(pts) };
       for (const t of (sg.trips || [])) {
         let tr = next.get(t.tripId);
         if (!tr) { tr = { id: t.tripId, line: t.routeShortName || t.displayName || '', cat: cat(sg.mode), color: sg.routeColor, segs: [] }; next.set(t.tripId, tr); }
@@ -257,6 +262,7 @@ async function loadVehicles() {
   tick();
 }
 function posAt(tr, t) {
+  t -= MINUTE_MID; // leave and arrive in the middle of the timetable minute
   const s = tr.segs.find(x => x.arr >= t);
   if (!s) return null;
   if (s.dep > t) return { ll: s.pts[0], seg: s, moving: false };
@@ -300,7 +306,7 @@ function vehHtml(id) {
   h += tr.cur.moving
     ? `Next stop <b>${esc(short(s.to.name))}</b><br>arrives ${hhmm(s.arr)} · ${inMin(s.arr)}${delayHtml(s.arr, s.sarr)}`
     : `At <b>${esc(short(s.from.name))}</b><br>leaves ${hhmm(s.dep)} · ${inMin(s.dep)}${delayHtml(s.dep, s.sdep)}`;
-  h += `<br><span style="color:var(--mut)">${s.rt ? '● live position' : '○ timetable estimate'}${me ? ' · ' + fmtDist(dist([me.lat, me.lon], tr.cur.ll)) + ' from you' : ''}</span>`;
+  h += `<br><span style="color:var(--mut)">${s.rt ? '≈ position estimated from live delay' : '○ timetable only, no live data'}${me ? ' · ' + fmtDist(dist([me.lat, me.lon], tr.cur.ll)) + ' from you' : ''}</span>`;
   return h;
 }
 function openVeh(id) {
@@ -509,17 +515,20 @@ function renderNear() {
   $('#nearStops').textContent = depStops.length ? 'Stops within ~500 m: ' + depStops.map(s => `${short(s.name)} (${fmtDist(s.d)})`).join(', ') : '';
   const now = Date.now();
   const rows = depData
-    .map(s => ({ s, t: Date.parse(s.place.departure || s.place.arrival), st: Date.parse(s.place.scheduledDeparture || s.place.scheduledArrival), c: cat(s.mode) }))
+    .map(s => { const st = Date.parse(s.place.scheduledDeparture || s.place.scheduledArrival);
+      return { s, st, t: notEarly(Date.parse(s.place.departure || s.place.arrival), st), c: cat(s.mode) }; })
     .filter(x => x.t > now - 30000 && shown(x.c)).sort((a, b) => a.t - b.t).slice(0, 25);
   $('#deps').innerHTML = rows.length ? rows.map(({ s, t, st, c }) => {
     const cancelled = s.cancelled || s.tripCancelled || s.place.cancelled;
     return `<div class="item ${cancelled ? 'cancel' : ''}">${badge(s.routeShortName || s.displayName, s.routeColor, c)}
       <div class="mid"><div class="t1">${esc(s.headsign)}</div>
       <div class="t2">${esc(short(s.place.name))}${s.place.track ? ' · ' + esc(s.place.track) : ''}${s.realTime ? '' : ' · timetable'}</div></div>
-      <div class="when"><div class="big">${cancelled ? 'cancelled' : inMin(t)}</div><div class="t2">${hhmm(t)}${s.realTime ? delayHtml(t, st) : ''}</div></div></div>`;
+      <div class="when"><div class="big"${est(s) ? ' title="Estimated: carried forward from an earlier live report"' : ''}>${cancelled ? 'cancelled' : (est(s) ? '≈ ' : '') + inMin(t)}</div><div class="t2">${hhmm(t)}${s.realTime ? delayHtml(t, st) : ''}</div></div></div>`;
   }).join('') : `<p class="hint">No upcoming ${focus ? MODES[focus].plural.toLowerCase() : 'departures'} from the stops near you.</p>`;
   renderNearVeh();
 }
+// live time reported for this stop (PREDICTED) vs. copied forward from an earlier report
+const est = s => s.realTime && (s.place.departureTimestampReason || s.place.arrivalTimestampReason) !== 'PREDICTED';
 function renderNearVeh() {
   if (!me || view !== 'near') return;
   const list = [];
@@ -533,7 +542,7 @@ function renderNearVeh() {
     const s = tr.cur.seg, eta = inMin(s.arr);
     const what = tr.cur.moving ? `→ ${esc(short(s.to.name))} ${eta === 'now' ? 'arriving now' : 'in ' + eta}` : `waiting at ${esc(short(s.from.name))}`;
     return `<div class="item click" data-id="${esc(tr.id)}">${badge(tr.line, tr.color, tr.cat)}
-      <div class="mid"><div class="t1" style="font-weight:500">${what}</div><div class="t2">${MODES[tr.cat].label}${s.rt ? ' · live' : ' · estimated'}</div></div>
+      <div class="mid"><div class="t1" style="font-weight:500">${what}</div><div class="t2">${MODES[tr.cat].label}${s.rt ? ' · ≈ live delay' : ' · timetable'}</div></div>
       <div class="when"><b>${fmtDist(d)}</b></div></div>`;
   }).join('') : '<p class="hint">Nothing within 2 km right now.</p>';
 }
@@ -732,7 +741,7 @@ async function plan() {
       return `<div class="it ${i === 0 ? 'sel' : ''}" data-i="${i}">
         <div class="top"><span class="times">${hhmm(start)} – ${hhmm(end)}${i === 0 ? '<span class="tag fast">Fastest</span>' : ''}${i === shortestIdx ? '<span class="tag">Shortest trip</span>' : ''}</span><span class="dur">${Math.round(it.duration / 60)} min</span></div>
         <div class="legs">${legs}</div>
-        <div class="sub">${it.transfers} change${it.transfers === 1 ? '' : 's'}${first ? ` · ${esc(first.routeShortName || '')} from ${esc(short(first.from.name))} ${hhmm(first.startTime)}${first.realTime ? delayHtml(Date.parse(first.startTime), Date.parse(first.scheduledStartTime)) : ''}` : ''}</div>
+        <div class="sub">${it.transfers} change${it.transfers === 1 ? '' : 's'}${first ? ` · ${esc(first.routeShortName || '')} from ${esc(short(first.from.name))} ${hhmm(notEarly(Date.parse(first.startTime), Date.parse(first.scheduledStartTime)))}${first.realTime ? delayHtml(Date.parse(first.startTime), Date.parse(first.scheduledStartTime)) : ''}` : ''}</div>
         <span class="leave" data-t="${start}">${leaveText(start)}</span>
         <div class="detail" hidden></div>
       </div>`;
@@ -757,7 +766,7 @@ function selectItin(i) {
   box.innerHTML = it.legs.map(l => {
     if (l.mode === 'WALK') return `<div class="lg"><span class="t">${hhmm(l.startTime)}</span><span>Walk ${Math.max(1, Math.round(l.duration / 60))} min${l.distance ? ` (${fmtDist(l.distance)})` : ''} to <b>${esc(l.to.name === 'END' ? 'your destination' : short(l.to.name))}</b></span></div>`;
     const c = cat(l.mode), n = (l.intermediateStops || []).length + 1;
-    return `<div class="lg"><span class="t">${hhmm(l.startTime)}</span><span>${badge(l.routeShortName || l.displayName, l.routeColor, c)} towards <b>${esc(short(l.headsign))}</b>${l.realTime ? delayHtml(Date.parse(l.startTime), Date.parse(l.scheduledStartTime)) : ''}
+    return `<div class="lg"><span class="t">${hhmm(notEarly(Date.parse(l.startTime), Date.parse(l.scheduledStartTime)))}</span><span>${badge(l.routeShortName || l.displayName, l.routeColor, c)} towards <b>${esc(short(l.headsign))}</b>${l.realTime ? delayHtml(Date.parse(l.startTime), Date.parse(l.scheduledStartTime)) : ''}
       <div class="t2">${esc(short(l.from.name))}${l.from.track ? ' (' + esc(l.from.track) + ')' : ''} → ${esc(short(l.to.name))} · ${n} stop${n === 1 ? '' : 's'} · arr ${hhmm(l.endTime)}${l.cancelled ? ' · <span class="late">cancelled</span>' : ''}</div></span></div>`;
   }).join('') + `<div class="lg"><span class="t">${hhmm(it.endTime)}</span><span>Arrive</span></div>
     <button class="btn tonal small" data-fly><span class="ms">play_arrow</span> Preview in 3D</button>`;
