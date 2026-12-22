@@ -289,7 +289,7 @@ async function loadVehicles() {
   try {
     const data = await api('/map/trips', {
       min: `${s.toFixed(5)},${w.toFixed(5)}`, max: `${n.toFixed(5)},${e.toFixed(5)}`,
-      startTime: new Date(now - 60000).toISOString(), endTime: new Date(now + 120000).toISOString(), zoom: Math.max(Math.round(z), 14),
+      startTime: new Date(now - 60000 - (trafficOn() ? Traffic.CAP_MS : 0)).toISOString(), endTime: new Date(now + 120000).toISOString(), zoom: Math.max(Math.round(z), 14),
     });
     const next = new Map();
     for (const sg of data) {
@@ -344,16 +344,26 @@ function lightsFor(s) {
   return v;
 }
 // Recompute traffic-light positions and traffic delay for every trip in view.
+// Traffic delay each trip had reached at each stop, kept across fetches so it isn't lost when
+// passed segments drop out of the data window.
+const delayMemo = new Map();      // tripId → Map(stopId → ms)
+// Trips with a direct live report at a stop near you: never adjusted.
+const predictedTrips = new Set();
 function applyTraffic() {
   if (!roads) return;
   const on = trafficOn(), index = on ? Traffic.buildIndex(trafficLines()) : null;
+  for (const id of delayMemo.keys()) if (!trips.has(id)) delayMemo.delete(id);
   for (const tr of trips.values()) {
     if (DWELL[tr.cat]) for (const s of tr.segs) if (!s.lights) s.lights = lightsFor(s);
-    tr.extra = on && (tr.cat === 'BUS' || tr.cat === 'TRAM')
-      ? Traffic.tripExtras(tr.segs, { traffic: index, embedded: embIndex, isTram: tr.cat === 'TRAM' }) : null;
+    if (!on || !(tr.cat === 'BUS' || tr.cat === 'TRAM') || predictedTrips.has(tr.id)) { tr.extra = null; delayMemo.delete(tr.id); continue; }
+    const memo = delayMemo.get(tr.id) || new Map();
+    tr.extra = Traffic.tripExtras(tr.segs, { traffic: index, embedded: embIndex, isTram: tr.cat === 'TRAM' }, memo.get(tr.segs[0].from.stopId) || 0);
+    tr.segs.forEach((x, k) => memo.set(x.to.stopId, tr.extra[k]));
+    delayMemo.set(tr.id, memo);
   }
 }
-map.on('sourcedata', debounce(e => { if (e.sourceId === 'traffic' && e.isSourceLoaded) { applyTraffic(); tick(); } }, 500));
+const reTraffic = debounce(() => { applyTraffic(); tick(); }, 500);
+map.on('sourcedata', e => { if (e.sourceId === 'traffic' && e.isSourceLoaded) reTraffic(); });
 const trafficMin = ms => Math.round((ms || 0) / 60000);
 let routeLines = null;      // while a route is shown: only the lines it uses
 const shown = c => !focus || c === focus;
@@ -587,7 +597,9 @@ async function loadDeps() {
       const k = `${s.routeShortName}|${s.headsign}|${s.place.scheduledDeparture}`;
       if (seen.has(k)) return false; seen.add(k); return true;
     });
-    renderNear();
+    predictedTrips.clear();
+    for (const s of depData) if (isPredicted(s)) predictedTrips.add(s.tripId);
+    applyTraffic(); renderNear();
   } catch (err) { $('#deps').innerHTML = `<p class="err">Couldn’t load departures (${esc(err.message)}).</p>`; }
 }
 function renderNear() {
@@ -603,7 +615,7 @@ function renderNear() {
   const now = Date.now();
   const rows = depData
     .map(s => { const st = Date.parse(s.place.scheduledDeparture || s.place.scheduledArrival);
-      const tr = est(s) && trips.get(s.tripId), extra = tr ? Traffic.extraAtStop(tr.segs, tr.extra, s.place.stopId) : 0;
+      const tr = !isPredicted(s) && trips.get(s.tripId), extra = tr ? Traffic.extraAtStop(tr.segs, tr.extra, s.place.stopId) : 0;
       return { s, st, extra, t: notEarly(Date.parse(s.place.departure || s.place.arrival), st) + extra, c: cat(s.mode) }; })
     .filter(x => x.t > now - 30000 && shown(x.c)).sort((a, b) => a.t - b.t).slice(0, 25);
   $('#deps').innerHTML = rows.length ? rows.map(({ s, t, st, c, extra }) => {
@@ -616,7 +628,8 @@ function renderNear() {
   renderNearVeh();
 }
 // live time reported for this stop (PREDICTED) vs. copied forward from an earlier report
-const est = s => s.realTime && (s.place.departureTimestampReason || s.place.arrivalTimestampReason) !== 'PREDICTED';
+const isPredicted = s => (s.place.departureTimestampReason || s.place.arrivalTimestampReason) === 'PREDICTED';
+const est = s => s.realTime && !isPredicted(s);
 function renderNearVeh() {
   if (!me || view !== 'near') return;
   const list = [];

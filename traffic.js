@@ -113,9 +113,10 @@
   }
 
   // Cumulative extra time after each segment of a trip ({pts, cum, dep, arr}), capped at CAP_MS.
-  function tripExtras(segs, opts) {
+  // startMs: delay already picked up before the first segment (remembered from earlier fetches).
+  function tripExtras(segs, opts, startMs = 0) {
     const out = [];
-    let e = 0;
+    let e = Math.min(CAP_MS, startMs || 0);
     for (const s of segs || []) {
       e = Math.min(CAP_MS, e + segmentExtra(s.pts, s.cum, s.arr - s.dep, opts));
       out.push(e);

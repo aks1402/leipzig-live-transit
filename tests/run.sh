@@ -7,3 +7,4 @@ for t in tests/*.test.js; do
   echo "$out"
   echo "$out" | tail -1 | grep -q '^PASS [0-9]* / FAIL 0$' || exit 1
 done
+python3 -I tests/test_bake_roads.py || exit 1

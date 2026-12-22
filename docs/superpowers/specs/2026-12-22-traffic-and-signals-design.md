@@ -37,8 +37,9 @@ dozens of vehicles); (C) no live traffic, only a fixed "rush-hour" offset (no re
 Chosen: A, because one small set of tiles covers every vehicle and doubles as the map layer.
 
 ## Design
-1. **Key**: Settings → "Live traffic" field + switch. Stored in localStorage only. Off/no key = app
-   behaves exactly as today.
+1. **Key**: Settings → "Live traffic" field + switch. Stored in localStorage only. Off/no key = no
+   traffic delay anywhere (times exactly as today); traffic-light pauses (item 4) still apply, since
+   they never change arrival times and need no key.
 2. **Static data** (baked once from OpenStreetMap via Overpass, committed as `data/leipzig-roads.json`):
    traffic-signal points near tram/bus routes, and polylines of road sections with embedded tram
    tracks (`embedded_rails=tram` on highways, or tram ways with `embedded=yes`).

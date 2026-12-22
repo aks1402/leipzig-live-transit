@@ -60,4 +60,11 @@ eq('extraAtStop last known stop', T.extraAtStop(S3, E3, 'C'), 150000);
 eq('extraAtStop stop beyond what we know', T.extraAtStop(S3, E3, 'Z'), 150000);
 eq('extraAtStop no extras', T.extraAtStop(S3, null, 'B'), 0);
 
+// tripExtras keeps delay already picked up before the first segment (carried over between fetches)
+eq('tripExtras with carried-over delay', T.tripExtras([seg], O, 60000), [180000]);
+eq('tripExtras carried-over delay respects the cap', T.tripExtras([seg], O, 170000), [180000]);
+var first = T.tripExtras([seg, seg, seg], { traffic: idx(0.75), embedded: NONE, isTram: false });
+var next = T.tripExtras([seg, seg], { traffic: idx(0.75), embedded: NONE, isTram: false }, first[0]);
+eq('dropping a passed segment keeps the same delay at later stops', next, first.slice(1));
+
 log.join('\n') + '\nPASS ' + pass + ' / FAIL ' + fail;

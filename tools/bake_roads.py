@@ -52,9 +52,11 @@ def in_road_runs(tracks, roads):
     grid = {}
     for r in roads:
         for a, b in zip(r, r[1:]):
-            for lat in (a[0], b[0]):
-                for lon in (a[1], b[1]):
-                    grid.setdefault((int(lat / cell), int(lon / cell)), []).append((xy(a, lat0), xy(b, lat0)))
+            seg = (xy(a, lat0), xy(b, lat0))
+            # every cell the edge's bounding box covers, so long edges are found along their whole length
+            for i in range(int(min(a[0], b[0]) / cell), int(max(a[0], b[0]) / cell) + 1):
+                for j in range(int(min(a[1], b[1]) / cell), int(max(a[1], b[1]) / cell) + 1):
+                    grid.setdefault((i, j), []).append(seg)
 
     def near_road(p):
         q = xy(p, lat0); i, j = int(p[0] / cell), int(p[1] / cell)
