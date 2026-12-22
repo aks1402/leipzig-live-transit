@@ -1,0 +1,48 @@
+// Tests for traffic.js. Straight test paths run east along latitude 51.34.
+var T = window.Traffic, pass = 0, fail = 0, log = [];
+function eq(name, got, want, tol) {
+  var ok = typeof want === 'boolean' || Array.isArray(want) ? JSON.stringify(got) === JSON.stringify(want)
+    : (typeof got === 'number' && isFinite(got) && Math.abs(got - want) <= (tol || 0));
+  ok ? pass++ : fail++; log.push((ok ? 'ok   ' : 'FAIL ') + name + ' -> ' + JSON.stringify(got) + (ok ? '' : ' (want ' + JSON.stringify(want) + ')'));
+}
+var LAT = 51.34, M_LON = 1 / (111320 * Math.cos(LAT * Math.PI / 180));
+function east(m) { return [LAT, 12.37 + m * M_LON]; }
+function path(m) { var p = []; for (var i = 0; i <= m; i += 100) p.push(east(i)); return p; }
+function cumOf(p) { var c = [0]; for (var i = 1; i < p.length; i++) c.push(c[i - 1] + 100); return c; }
+var P = path(1000), C = cumOf(P);
+function idx(level) { return T.buildIndex([{ coords: [east(-50), east(1050)], level: level }]); }
+var EMB = T.buildEmbedded([[east(-50), east(1050)]]), NONE = T.buildEmbedded([]);
+
+// segmentExtra — buses
+eq('bus, road at half speed: double time', T.segmentExtra(P, C, 120000, { traffic: idx(0.5), embedded: NONE, isTram: false }), 120000, 3000);
+eq('bus, road at 0.9: no extra', T.segmentExtra(P, C, 120000, { traffic: idx(0.9), embedded: NONE, isTram: false }), 0);
+eq('bus, no traffic tiles loaded: no extra', T.segmentExtra(P, C, 120000, { traffic: T.buildIndex([]), embedded: NONE, isTram: false }), 0);
+eq('bus, level 0 (closed) clamps to 0.2', T.segmentExtra(P, C, 120000, { traffic: idx(0), embedded: NONE, isTram: false }), 480000, 10000);
+eq('zero-length segment: no extra', T.segmentExtra([east(0), east(0)], [0, 0], 60000, { traffic: idx(0.5), embedded: NONE, isTram: false }), 0);
+// trams
+eq('tram on own track: no extra', T.segmentExtra(P, C, 120000, { traffic: idx(0.5), embedded: NONE, isTram: true }), 0);
+eq('tram in the road: extra', T.segmentExtra(P, C, 120000, { traffic: idx(0.5), embedded: EMB, isTram: true }), 120000, 3000);
+// levelNear / onEmbedded distances
+eq('levelNear 10 m off the line', T.levelNear(idx(0.5), LAT + 10 / 111320, 12.37 + 500 * M_LON), 0.5, 1e-9);
+eq('levelNear 40 m off the line is null', T.levelNear(idx(0.5), LAT + 40 / 111320, 12.37 + 500 * M_LON) === null, true);
+eq('cap constant', T.CAP_MS, 180000);
+
+// signalsOnPath
+eq('only the light next to the path', T.signalsOnPath(P, C, [[LAT + 5 / 111320, east(300)[1]], [LAT + 200 / 111320, east(600)[1]]]), [300]);
+eq('two lights 10 m apart count once', T.signalsOnPath(P, C, [east(300), east(310)]).length, 1);
+
+// distAt
+eq('distAt start', T.distAt(1000, 60000, [500], 6000, 0), 0, 1e-6);
+eq('distAt end is the whole segment', T.distAt(1000, 60000, [500], 6000, 60000), 1000, 1e-6);
+var mid = (60000 - 6000) / 2;
+eq('distAt paused at the light (start)', T.distAt(1000, 60000, [500], 6000, mid + 100), 500, 1e-6);
+eq('distAt paused at the light (end)', T.distAt(1000, 60000, [500], 6000, mid + 5900), 500, 1e-6);
+var mono = true, prev = -1; for (var t = 0; t <= 60000; t += 500) { var d = T.distAt(1000, 60000, [200, 500, 800], 6000, t); if (d < prev - 1e-9) mono = false; prev = d; }
+eq('distAt never goes backwards', mono, true);
+var many = []; for (var i = 1; i <= 40; i++) many.push(i * 24);
+eq('40 lights: still arrives on time', T.distAt(1000, 60000, many, 15000, 60000), 1000, 1e-6);
+eq('40 lights: moving half the time at most', T.distAt(1000, 60000, many, 15000, 15000) > 0, true);
+eq('zero-length, zero-duration: no NaN', T.distAt(0, 0, [], 6000, 10), 0);
+eq('past the end clamps', T.distAt(1000, 60000, [], 6000, 90000), 1000, 1e-6);
+
+log.join('\n') + '\nPASS ' + pass + ' / FAIL ' + fail;
