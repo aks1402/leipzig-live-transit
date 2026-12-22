@@ -121,7 +121,7 @@ const store = {
 };
 
 // ---------- state ----------
-const settings = Object.assign({ theme: 'system', buildings3d: true }, store.get('settings', {}));
+const settings = Object.assign({ theme: 'system', buildings3d: true, tomtomKey: '', traffic: true, trafficLayer: false }, store.get('settings', {}));
 const saved = Object.assign({ home: null, work: null, favs: [] }, store.get('places', {}));
 const saveSettings = () => store.set('settings', settings);
 const savePlaces = () => { store.set('places', saved); renderHomeSub(); };
@@ -151,6 +151,53 @@ const map = new maplibregl.Map({
 });
 map.addControl(new maplibregl.AttributionControl({ compact: true, customAttribution: 'Transit: <a href="https://transitous.org" target="_blank">Transitous</a> / DELFI' }), 'bottom-left');
 applyTheme();
+
+// ---------- live traffic (TomTom flow tiles) ----------
+// The key lives only in this phone's settings, never in the code.
+let trafficBroken = false, trafficStamp = 0;
+const trafficOn = () => !!settings.tomtomKey && settings.traffic && !trafficBroken;
+const trafficUrl = () => `https://api.tomtom.com/traffic/map/4/tile/flow/relative/{z}/{x}/{y}.pbf?key=${encodeURIComponent(settings.tomtomKey)}&t=${trafficStamp}`;
+const trafficOpacity = () => settings.trafficLayer ? ['case', ['<', ['get', 'traffic_level'], 0.8], 0.85, 0] : 0;
+function addTraffic() {
+  if (!settings.tomtomKey || trafficBroken || map.getSource('traffic')) return;
+  trafficStamp = Math.floor(Date.now() / 180000);
+  map.addSource('traffic', { type: 'vector', tiles: [trafficUrl()], maxzoom: 12, attribution: 'Traffic © TomTom' });
+  // Always added (transparent when the map layer is off) so its tiles load for timing.
+  map.addLayer({ id: 'traffic-line', type: 'line', source: 'traffic', 'source-layer': 'Traffic flow',
+    layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1.5, 16, 5],
+      'line-color': ['case', ['<', ['get', 'traffic_level'], 0.5], '#EF4444', '#F59E0B'], 'line-opacity': trafficOpacity() } },
+    map.getLayer('route-case') ? 'route-case' : undefined);
+}
+function removeTraffic() {
+  if (map.getLayer('traffic-line')) map.removeLayer('traffic-line');
+  if (map.getSource('traffic')) map.removeSource('traffic');
+}
+// Road pieces slower than normal, as [lat, lon] lines with their speed fraction (0–1).
+function trafficLines() {
+  if (!trafficOn() || !map.getSource('traffic')) return [];
+  const out = [];
+  for (const f of map.querySourceFeatures('traffic', { sourceLayer: 'Traffic flow' })) {
+    const lv = f.properties.road_closure ? 0 : f.properties.traffic_level;
+    if (!(lv < Traffic.SLOW)) continue;
+    const g = f.geometry, parts = g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : [];
+    for (const c of parts) out.push({ coords: c.map(([x, y]) => [y, x]), level: lv });
+  }
+  return out;
+}
+map.on('error', e => {
+  if (e.sourceId !== 'traffic' || trafficBroken) return;
+  const st = e.error && e.error.status;
+  if (st === 401 || st === 403) {
+    trafficBroken = true; removeTraffic(); toast('Traffic key not accepted — check it in Settings');
+  }
+});
+setInterval(() => {
+  const src = map.getSource('traffic');
+  if (!src || document.visibilityState !== 'visible') return;
+  const st = Math.floor(Date.now() / 180000);
+  if (st !== trafficStamp) { trafficStamp = st; src.setTiles([trafficUrl()]); }
+}, 30000);
 
 function onStyle() {
   const P = PALETTE[styleTheme];
@@ -213,6 +260,7 @@ function onStyle() {
     'icon-allow-overlap': true, 'text-allow-overlap': true, 'icon-ignore-placement': true, 'text-ignore-placement': true,
     'symbol-sort-key': ['get', 'z'],
   }, paint: { 'text-color': ['get', 'tc'], 'icon-opacity': ['case', ['get', 'rt'], 1, 0.7], 'text-opacity': ['case', ['get', 'rt'], 1, 0.8] } });
+  addTraffic();
   tick();
 }
 map.on('style.load', onStyle);
@@ -844,6 +892,10 @@ function openSettings(focusHome) {
   openModal(`<h2>Settings</h2>
     <h3>Appearance</h3><div class="group" style="padding:12px">${themeSeg()}</div>
     <h3>Map</h3><div class="group"><label class="opt"><span class="ms">layers</span><span class="mid">3D buildings<div class="t2">Raised buildings when zoomed in</div></span><input type="checkbox" class="switch" id="sw3d" ${settings.buildings3d ? 'checked' : ''}></label></div>
+    <h3>Live traffic</h3><div class="group">
+      <div class="opt"><span class="ms">traffic</span><span class="mid placefield"><b>TomTom key</b><div class="t2" style="white-space:normal">Free from developer.tomtom.com. Stays on this phone only.</div>
+        <input id="ttKey" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your API key" value="${esc(settings.tomtomKey)}"></span></div>
+      <label class="opt"><span class="ms">schedule</span><span class="mid">Use live traffic for times<div class="t2">Only adjusts estimated (≈) times</div></span><input type="checkbox" class="switch" id="swTraffic" ${settings.traffic ? 'checked' : ''}></label></div>
     <h3>Saved places</h3><div class="group">${pf('home', 'Home', 'home')}${pf('work', 'Work', 'work')}</div>
     <h3>About</h3><div class="group"><div class="opt"><span class="mid"><div class="t2" style="white-space:normal">Live data from Transitous (DELFI timetables with real-time updates). Map © OpenStreetMap contributors via OpenFreeMap. Your saved places stay on this phone only.</div></span></div></div>
     <div class="actions"><button class="btn" id="mClose">Done</button></div>`);
@@ -856,6 +908,11 @@ function openSettings(focusHome) {
       $(`#pf-${key}`).value = v.name; toast(`${key === 'home' ? 'Home' : 'Work'} saved`);
     }, true);
   }
+  $('#ttKey').addEventListener('change', e => {
+    settings.tomtomKey = e.target.value.trim(); trafficBroken = false; saveSettings();
+    removeTraffic(); addTraffic(); toast(settings.tomtomKey ? 'Traffic key saved' : 'Traffic key removed');
+  });
+  $('#swTraffic').addEventListener('change', e => { settings.traffic = e.target.checked; saveSettings(); tick(); });
   $('#mClose').addEventListener('click', closeModal);
   if (focusHome) setTimeout(() => $('#pf-home').focus(), 300);
 }
@@ -880,10 +937,15 @@ function openPlaces() {
 function openMapOptions() {
   openModal(`<h2>Map</h2>
     <div class="group"><label class="opt"><span class="ms">layers</span><span class="mid">3D buildings</span><input type="checkbox" class="switch" id="sw3d" ${settings.buildings3d ? 'checked' : ''}></label>
+    <label class="opt"><span class="ms">traffic</span><span class="mid">Traffic<div class="t2">${settings.tomtomKey ? 'Slow roads in orange, very slow in red' : 'Add a TomTom key in Settings first'}</div></span><input type="checkbox" class="switch" id="swTrLayer" ${settings.trafficLayer ? 'checked' : ''} ${settings.tomtomKey ? '' : 'disabled'}></label>
     <div class="opt"><span class="ms">my_location</span><span class="mid">Camera</span><button class="btn tonal small" id="m2d">Flat 2D</button><button class="btn tonal small" id="m3d">Tilted 3D</button></div></div>
     <h3>Theme</h3><div class="group" style="padding:12px">${themeSeg()}</div>
     <div class="actions"><button class="btn" id="mClose">Done</button></div>`);
   wireCommon();
+  $('#swTrLayer').addEventListener('change', e => {
+    settings.trafficLayer = e.target.checked; saveSettings();
+    if (map.getLayer('traffic-line')) map.setPaintProperty('traffic-line', 'line-opacity', trafficOpacity());
+  });
   $('#m2d').addEventListener('click', () => { map.easeTo({ pitch: 0, bearing: 0 }); closeModal(); });
   $('#m3d').addEventListener('click', () => { map.easeTo({ pitch: 58, bearing: -17 }); closeModal(); });
   $('#mClose').addEventListener('click', closeModal);
