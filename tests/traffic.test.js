@@ -78,4 +78,16 @@ var cross = T.buildIndex([{ coords: [[LAT - 200 / 111320, east(525)[1]], [LAT + 
 eq('a jammed cross street does not delay the bus', T.segmentExtra(P, C, 120000, { traffic: cross, embedded: NONE, isTram: false }), 0);
 eq('levelNear without a bearing ignores direction', T.levelNear(west(0.35, true), LAT, 12.37 + 500 * M_LON), 0.35, 1e-9);
 
+// usual lag of the live feed
+eq('18:30 on a Tuesday is the evening rush', T.lagBucket(Date.parse('2026-12-22T17:30:00Z')) === 'pm', true);
+eq('19:00 is not', T.lagBucket(Date.parse('2026-12-22T18:00:00Z')) === 'day', true);
+eq('Sunday 08:00 is weekend', T.lagBucket(Date.parse('2026-12-27T07:00:00Z')) === 'we', true);
+var LAG = { '3|pm': 30, '3|A>B|pm': 90 };
+eq('known stretch', T.usualLag(LAG, '3', 'pm', 'A', 'B'), 90000);
+eq('unknown stretch falls back to the line', T.usualLag(LAG, '3', 'pm', 'B', 'C'), 30000);
+eq('unknown line: nothing', T.usualLag(LAG, '7', 'pm', 'A', 'B'), 0);
+var LS = [['A', 'B'], ['B', 'C'], ['C', 'D']].map(function (x) { return { from: { stopId: x[0] }, to: { stopId: x[1] }, dep: 0, arr: 60000 }; });
+eq('lag wins back at most half a segment, never jumps', T.withUsualLag(LS, null, LAG, '3', 'pm'), [90000, 60000, 30000]);
+eq('larger of traffic and lag, not the sum', T.withUsualLag(LS, [20000, 120000, 120000], LAG, '3', 'pm'), [90000, 120000, 120000]);
+
 log.join('\n') + '\nPASS ' + pass + ' / FAIL ' + fail;

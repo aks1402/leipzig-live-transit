@@ -290,7 +290,7 @@ async function loadVehicles() {
   try {
     const data = await api('/map/trips', {
       min: `${s.toFixed(5)},${w.toFixed(5)}`, max: `${n.toFixed(5)},${e.toFixed(5)}`,
-      startTime: new Date(now - 60000 - (trafficOn() ? Traffic.CAP_MS : 0)).toISOString(), endTime: new Date(now + 120000).toISOString(), zoom: Math.max(Math.round(z), 14),
+      startTime: new Date(now - 60000 - (trafficOn() || hasLag() ? Traffic.CAP_MS : 0)).toISOString(), endTime: new Date(now + 120000).toISOString(), zoom: Math.max(Math.round(z), 14),
     });
     const next = new Map();
     for (const sg of data) {
@@ -319,7 +319,7 @@ function posAt(tr, t) {
     const s = tr.segs[k], extra = E[k] || 0;
     const dep = s.dep + (k ? E[k - 1] || 0 : 0), arr = s.arr + extra;   // shifted by traffic delay so far
     if (arr < t) continue;
-    const at = { seg: s, dep, arr, extra, depExtra: k ? E[k - 1] || 0 : 0 };
+    const at = { seg: s, dep, arr, extra, depExtra: k ? E[k - 1] || 0 : 0, k };
     if (dep > t) return { ...at, ll: s.pts[0], moving: false };
     const total = s.cum[s.cum.length - 1], dur = Math.max(1, arr - dep);
     const d = DWELL[tr.cat] && s.lights ? Traffic.distAt(total, dur, s.lights, DWELL[tr.cat], t - dep) : total * (t - dep) / dur;
@@ -333,6 +333,12 @@ let roads = null, embIndex = null;
 const lightCache = new Map();
 fetch('data/leipzig-roads.json').then(r => r.json()).then(d => {
   roads = d; embIndex = Traffic.buildEmbedded(d.embedded); applyTraffic();
+}).catch(() => {});
+// Usual lag of the live feed per line and stretch, learned by tools/record_delays.py. Empty during its first week.
+let lagModel = {};
+const hasLag = () => Object.keys(lagModel).length > 0;
+fetch('https://raw.githubusercontent.com/aks1402/leipzig-live-transit/delay-data/model.json').then(r => r.json()).then(d => {
+  lagModel = d.lag || {}; applyTraffic(); tick(); renderNear();
 }).catch(() => {});
 function lightsFor(s) {
   const key = s.from.stopId + '>' + s.to.stopId + ':' + Math.round(s.cum[s.cum.length - 1]);
@@ -351,18 +357,23 @@ const delayMemo = new Map();      // tripId → Map(stopId → ms)
 // Trips with a direct live report at a stop near you: never adjusted.
 const predictedTrips = new Set();
 function applyTraffic() {
-  if (!roads) return;
-  const on = trafficOn(), index = on ? Traffic.buildIndex(trafficLines()) : null;
+  const on = trafficOn() && !!roads, bucket = Traffic.lagBucket(Date.now()), index = on ? Traffic.buildIndex(trafficLines()) : null;
   for (const id of delayMemo.keys()) if (!trips.has(id)) delayMemo.delete(id);
   for (const tr of trips.values()) {
-    if (DWELL[tr.cat]) for (const s of tr.segs) if (!s.lights) s.lights = lightsFor(s);
-    if (!on || !(tr.cat === 'BUS' || tr.cat === 'TRAM') || predictedTrips.has(tr.id)) { tr.extra = null; delayMemo.delete(tr.id); continue; }
-    const memo = delayMemo.get(tr.id) || new Map();
-    tr.extra = Traffic.tripExtras(tr.segs, { traffic: index, embedded: embIndex, isTram: tr.cat === 'TRAM' }, memo.get(tr.segs[0].from.stopId) || 0);
-    tr.segs.forEach((x, k) => memo.set(x.to.stopId, tr.extra[k]));
-    delayMemo.set(tr.id, memo);
+    if (roads && DWELL[tr.cat]) for (const s of tr.segs) if (!s.lights) s.lights = lightsFor(s);
+    tr.extra = tr.traffic = null;
+    if (!(tr.cat === 'BUS' || tr.cat === 'TRAM') || predictedTrips.has(tr.id)) { delayMemo.delete(tr.id); continue; }
+    if (on) addTrafficDelay(tr, index); else delayMemo.delete(tr.id);
+    tr.extra = tr.segs[0].rt && hasLag() ? Traffic.withUsualLag(tr.segs, tr.traffic, lagModel, tr.line, bucket) : tr.traffic;
   }
 }
+function addTrafficDelay(tr, index) {
+  const memo = delayMemo.get(tr.id) || new Map();
+  tr.traffic = Traffic.tripExtras(tr.segs, { traffic: index, embedded: embIndex, isTram: tr.cat === 'TRAM' }, memo.get(tr.segs[0].from.stopId) || 0);
+  tr.segs.forEach((x, k) => memo.set(x.to.stopId, tr.traffic[k]));
+  delayMemo.set(tr.id, memo);
+}
+const delayWhy = (extra, traffic) => extra > (traffic || 0) ? 'usual delay' : 'traffic';   // shown after "+N min"
 const reTraffic = debounce(() => { applyTraffic(); tick(); }, 500);
 map.on('sourcedata', e => { if (e.sourceId === 'traffic' && e.isSourceLoaded) reTraffic(); });
 const trafficMin = ms => Math.round((ms || 0) / 60000);
@@ -403,7 +414,7 @@ function vehHtml(id) {
   h += c.moving
     ? `Next stop <b>${esc(short(s.to.name))}</b><br>arrives ${hhmm(c.arr)} · ${inMin(c.arr)}${delayHtml(c.arr - c.extra, s.sarr)}`
     : `At <b>${esc(short(s.from.name))}</b><br>leaves ${hhmm(c.dep)} · ${inMin(c.dep)}${delayHtml(c.dep - c.depExtra, s.sdep)}`;
-  if (tm >= 1) h += `<br><span class="late">+${tm} min for traffic</span>`;
+  if (tm >= 1) h += `<br><span class="late">+${tm} min ${delayWhy(c.moving ? c.extra : c.depExtra, tr.traffic?.[c.moving ? c.k : c.k - 1])}</span>`;
   h += `<br><span style="color:var(--mut)">${s.rt ? '≈ position estimated from live delay' : '○ timetable only, no live data'}${me ? ' · ' + fmtDist(dist([me.lat, me.lon], tr.cur.ll)) + ' from you' : ''}</span>`;
   return h;
 }
@@ -616,15 +627,17 @@ function renderNear() {
   const now = Date.now();
   const rows = depData
     .map(s => { const st = Date.parse(s.place.scheduledDeparture || s.place.scheduledArrival);
-      const tr = !isPredicted(s) && trips.get(s.tripId), extra = tr ? Traffic.extraAtStop(tr.segs, tr.extra, s.place.stopId) : 0;
-      return { s, st, extra, t: notEarly(Date.parse(s.place.departure || s.place.arrival), st) + extra, c: cat(s.mode) }; })
+      const tr = !isPredicted(s) && trips.get(s.tripId), road = tr ? Traffic.extraAtStop(tr.segs, tr.traffic, s.place.stopId) : 0;
+      const extra = tr ? Traffic.extraAtStop(tr.segs, tr.extra, s.place.stopId)
+        : est(s) && (s.mode === 'TRAM' || s.mode === 'BUS') ? Traffic.usualLag(lagModel, s.routeShortName, Traffic.lagBucket(st)) : 0;
+      return { s, st, extra, why: delayWhy(extra, road), t: notEarly(Date.parse(s.place.departure || s.place.arrival), st) + extra, c: cat(s.mode) }; })
     .filter(x => x.t > now - 30000 && shown(x.c)).sort((a, b) => a.t - b.t).slice(0, 25);
-  $('#deps').innerHTML = rows.length ? rows.map(({ s, t, st, c, extra }) => {
+  $('#deps').innerHTML = rows.length ? rows.map(({ s, t, st, c, extra, why }) => {
     const cancelled = s.cancelled || s.tripCancelled || s.place.cancelled;
     return `<div class="item ${cancelled ? 'cancel' : ''}">${badge(s.routeShortName || s.displayName, s.routeColor, c)}
       <div class="mid"><div class="t1">${esc(s.headsign)}</div>
       <div class="t2">${esc(short(s.place.name))}${s.place.track ? ' · ' + esc(s.place.track) : ''}${s.realTime ? '' : ' · timetable'}</div></div>
-      <div class="when"><div class="big"${est(s) ? ' title="Estimated: carried forward from an earlier live report"' : ''}>${cancelled ? 'cancelled' : (est(s) ? '≈ ' : '') + inMin(t) + (trafficMin(extra) >= 1 ? ` · +${trafficMin(extra)} traffic` : '')}</div><div class="t2">${hhmm(t)}${s.realTime ? delayHtml(t - extra, st) : ''}</div></div></div>`;
+      <div class="when"><div class="big"${est(s) ? ' title="Estimated: carried forward from an earlier live report"' : ''}>${cancelled ? 'cancelled' : (est(s) ? '≈ ' : '') + inMin(t) + (trafficMin(extra) >= 1 ? ` · +${trafficMin(extra)} ${why}` : '')}</div><div class="t2">${hhmm(t)}${s.realTime ? delayHtml(t - extra, st) : ''}</div></div></div>`;
   }).join('') : `<p class="hint">No upcoming ${focus ? MODES[focus].plural.toLowerCase() : 'departures'} from the stops near you.</p>`;
   renderNearVeh();
 }
@@ -1014,9 +1027,10 @@ if (location.hostname === '127.0.0.1') map.on('sourcedata', e => { if (e.sourceI
 if (location.hostname === '127.0.0.1') window.__lltTest = {
   tileLoads: () => trafficTileLoads,
   setTraffic(lines) { const idx = Traffic.buildIndex(lines);
-    for (const tr of trips.values()) tr.extra = (tr.cat === 'BUS' || tr.cat === 'TRAM')
+    for (const tr of trips.values()) tr.extra = tr.traffic = (tr.cat === 'BUS' || tr.cat === 'TRAM')
       ? Traffic.tripExtras(tr.segs, { traffic: idx, embedded: embIndex, isTram: tr.cat === 'TRAM' }) : null;
     tick(); renderNear(); return [...trips.values()].filter(t => t.extra && t.extra.at(-1) > 0).map(t => ({ line: t.line, cat: t.cat, extraMin: +(t.extra.at(-1) / 60000).toFixed(1) })); },
+  setLag(lag) { lagModel = lag; applyTraffic(); tick(); renderNear(); },
   trafficRaw: () => map.getSource('traffic') ? map.querySourceFeatures('traffic', { sourceLayer: 'Traffic flow' }).map(f => ({ p: f.properties, g: f.geometry })) : null,
   trafficState: () => ({ hasKey: !!settings.tomtomKey, on: trafficOn(), broken: trafficBroken, source: !!map.getSource('traffic') }),
   popup: id => vehHtml(id).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
