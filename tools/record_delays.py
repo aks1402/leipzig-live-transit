@@ -4,7 +4,7 @@ The feed only hears about new delays every few minutes. So each round notes the 
 for right now, and the next round (12 minutes later) looks up what the feed says about them by then.
 
 Run:  python3 -I tools/record_delays.py OUT_DIR   (takes about 50 minutes; run hourly by GitHub Actions)
-Keeps OUT_DIR/stats.json (running totals) and writes OUT_DIR/model.json (what the app reads).
+Keeps OUT_DIR/stats.json (arrivals counted by minutes late) and writes OUT_DIR/model.json (what the app reads).
 """
 import datetime
 import json
@@ -21,8 +21,9 @@ ROUNDS, GAP_S = 5, 720
 LEARN_DAYS = 7      # predictions stay off until this many days are recorded
 KEEP = 0.97         # weight kept per day, so roadworks and timetable changes fade out
 MIN_LINE_N = 30     # samples a line needs before it gets a prediction
-PRIOR_N = 10        # a stretch with this many samples counts half its own average, half its line's
-MAX_ERR_S, MAX_LAG_S = 600, 180
+PRIOR_N = 10        # a stretch with this many samples counts half its own record, half its line's
+SHARE = 0.75        # aim late: this share of vehicles should arrive no later than shown
+MAX_LAG_S = 180
 BERLIN = ZoneInfo('Europe/Berlin')
 
 
@@ -71,10 +72,9 @@ def learn(stats, forecast, later):
     for key, (line, t) in forecast.items():
         if key not in later:
             continue
-        err = max(-MAX_ERR_S, min(MAX_ERR_S, later[key][1] - t))
+        late = max(-1, min(3, round((later[key][1] - t) / 60)))   # earlier, 0, 1, 2, 3+ min later
         for k in (f'{line}|{bucket(t)}', f'{line}|{key[1]}>{key[2]}|{bucket(t)}'):
-            c = stats['cells'].setdefault(k, [0, 0])
-            c[0] += err; c[1] += 1
+            stats['cells'].setdefault(k, [0] * 5)[late + 1] += 1
         n += 1
     return n
 
@@ -85,21 +85,33 @@ def new_day(stats, today):
         return
     stats['day'] = today
     stats['days'] += 1
-    stats['cells'] = {k: [round(s * KEEP, 1), round(n * KEEP, 2)] for k, (s, n) in stats['cells'].items() if n * KEEP >= 0.5}
+    stats['cells'] = {k: [round(n * KEEP, 2) for n in c] for k, c in stats['cells'].items() if sum(c) * KEEP >= 0.5}
+
+
+def lateness(counts):
+    """Seconds that cover SHARE of the counted arrivals. The feed gives whole minutes, so '1 min' means 30 to 90 s."""
+    left = SHARE * sum(counts)
+    for i, n in enumerate(counts):
+        if n and left <= n:
+            return max(0, min(MAX_LAG_S, round(60 * (i - 1.5 + left / n))))
+        left -= n
+    return MAX_LAG_S
 
 
 def model(stats):
     """Seconds to add, per line and per stretch (only where the stretch differs from its line)."""
-    lag, clamp = {}, lambda v: max(0, min(MAX_LAG_S, round(v)))
+    lag = {}
     if stats['days'] > LEARN_DAYS:   # the day being recorded doesn't count yet
         cells = stats['cells']
-        for k, (s, n) in cells.items():
+        for k, c in cells.items():
             line, *mid, b = k.split('|')
-            ls, ln = cells.get(f'{line}|{b}', (0, 0))
+            whole = cells.get(f'{line}|{b}', [0] * 5)
+            ln = sum(whole)
             if ln < MIN_LINE_N:
                 continue
-            v = clamp(ls / ln) if not mid else clamp((s + PRIOR_N * ls / ln) / (n + PRIOR_N))
-            if not mid or abs(v - clamp(ls / ln)) >= 10:
+            usual = lateness(whole)
+            v = lateness([a + PRIOR_N * w / ln for a, w in zip(c, whole)]) if mid else usual
+            if not mid or abs(v - usual) >= 10:
                 lag[k] = v
     return {'days': stats['days'], 'lag': lag}
 

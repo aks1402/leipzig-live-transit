@@ -26,12 +26,15 @@ check('arrivals 10 min away are not noted', rec.due_now(rec.arrivals([seg('2026-
 stats = {'day': '', 'days': 0, 'cells': {}}
 rec.new_day(stats, '2026-12-22')
 check('one arrival learned', rec.learn(stats, rec.due_now(early, now), rec.arrivals([seg('2026-12-22T17:02:00Z')])), 1)
-check('2 min later than forecast is stored for line and stretch', stats['cells'], {'3|pm': [120, 1], '3|A>B|pm': [120, 1]})
+check('2 min later than forecast is stored for line and stretch', stats['cells'], {'3|pm': [0, 0, 0, 1, 0], '3|A>B|pm': [0, 0, 0, 1, 0]})
 check('a trip missing later is skipped', rec.learn(stats, early, {}), 0)
 check('same day does not count twice', (rec.new_day(stats, '2026-12-22'), stats['days'])[1], 1)
 
-full = {'day': 'x', 'days': 8, 'cells': {'3|pm': [6000, 100], '3|A>B|pm': [1200, 10], '3|B>C|pm': [610, 10], '4|pm': [900, 5], '5|pm': [-3000, 100]}}
+full = {'day': 'x', 'days': 8, 'cells': {'3|pm': [0, 50, 50, 0, 0], '3|A>B|pm': [0, 0, 0, 10, 0], '3|B>C|pm': [0, 5, 5, 0, 0], '4|pm': [0, 0, 5, 0, 0], '5|pm': [100, 0, 0, 0, 0]}}
+check('3 in 4 on time or earlier: under half a minute', rec.lateness([0, 75, 25, 0, 0]), 30)
+check('half on time, half 1 min late: 1 min', rec.lateness([0, 50, 50, 0, 0]), 60)
+check('very late lines are capped at 3 min', rec.lateness([0, 0, 0, 0, 9]), 180)
 check('stretch is blended with its line, near-equal ones and rarely seen lines are dropped, never negative',
-      rec.model(full)['lag'], {'3|pm': 60, '3|A>B|pm': 90, '5|pm': 0})
+      rec.model(full)['lag'], {'3|pm': 60, '3|A>B|pm': 120, '5|pm': 0})
 check('no predictions in the first week', rec.model({**full, 'days': 7})['lag'], {})
 print('PASS' if not fails else 'FAIL %d' % fails); sys.exit(1 if fails else 0)
