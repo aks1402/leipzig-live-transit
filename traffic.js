@@ -145,5 +145,26 @@
     return j >= 0 ? extras[j] : extras[extras.length - 1];
   }
 
-  root.Traffic = { buildIndex, levelNear, buildEmbedded, onEmbedded, segmentExtra, signalsOnPath, distAt, tripExtras, extraAtStop, CAP_MS, BASELINE };
+  // Time of day in Leipzig, as in tools/record_delays.py.
+  const berlin = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Berlin', weekday: 'short', hour: '2-digit', hourCycle: 'h23' });
+  function lagBucket(ms) {
+    const p = Object.fromEntries(berlin.formatToParts(ms).map(x => [x.type, x.value])), h = +p.hour;
+    if (p.weekday === 'Sat' || p.weekday === 'Sun') return 'we';
+    return h >= 6 && h < 9 ? 'am' : h >= 15 && h < 19 ? 'pm' : 'day';
+  }
+
+  // How much later than its live forecast a line usually arrives (ms): on this stretch if known, else for the whole line.
+  function usualLag(lag, line, bucket, from, to) {
+    return 1000 * (lag[`${line}|${from}>${to}|${bucket}`] ?? lag[`${line}|${bucket}`] ?? 0);
+  }
+
+  // Delay after each segment: the larger of the traffic delay and the line's usual lag. Both estimate the
+  // same missing delay, so they are never added up. A vehicle can win back at most half of a segment's time.
+  function withUsualLag(segs, trafficExtra, lag, line, bucket) {
+    let prev = 0;
+    return segs.map((s, k) => prev = Math.max(trafficExtra ? trafficExtra[k] : 0,
+      usualLag(lag, line, bucket, s.from.stopId, s.to.stopId), prev - (s.arr - s.dep) / 2));
+  }
+
+  root.Traffic = { lagBucket, usualLag, withUsualLag, buildIndex, levelNear, buildEmbedded, onEmbedded, segmentExtra, signalsOnPath, distAt, tripExtras, extraAtStop, CAP_MS, BASELINE };
 })(typeof window !== 'undefined' ? window : this);
